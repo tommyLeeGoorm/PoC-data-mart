@@ -4,6 +4,7 @@ from extract.db import get_mongo_client
 
 T0 = datetime(2026, 7, 1, tzinfo=timezone.utc)
 
+# mongoDB에 해당 원본 데이터를 넣어두고, ETL을 수행하면 mart 스키마에 fact 테이블이 생성된다.
 USERS = [
     {"_id": "u1", "email": "sohee@example.com", "created_at": T0},
     {"_id": "u2", "email": "minwoo@example.com", "created_at": T0},

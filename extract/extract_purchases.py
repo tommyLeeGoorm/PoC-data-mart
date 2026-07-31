@@ -18,6 +18,8 @@ SKIP_RATE_THRESHOLD = 0.05
 # check once there's enough volume for it to mean something.
 SKIP_RATE_MIN_SAMPLE = 20
 
+# ON CONFLICT DO UPDATE를 사용하여 중복된 id가 들어오면 기존 레코드를 업데이트한다.
+# id가 mongo의 _id라서, 같은 문서를 두 번 추출해도 ON CONFLICT에 걸려서 새로 INSERT되는 게 아니라 덮어쓰기(UPDATE)만 됩니다. 그래서 이 스크립트를 몇 번을 돌려도 staging 테이블 행 개수가 늘어나지 않음.
 UPSERT_SQL = text(
     "INSERT INTO staging.raw_purchases (id, user_id, course_id, amount, purchased_at, last_update_date) "
     "VALUES (:id, :user_id, :course_id, :amount, :purchased_at, :last_update_date) "
@@ -40,6 +42,7 @@ def extract_purchases(mongo_db: Database, pg_engine: Engine, mode: str, since: d
         query["last_update_date"] = {"$gt": since}
 
     # PII(email 등)는 애초에 projection에 없으므로 select 단계에서 원천 배제된다.
+    # 1. 원본인 몽고 DB에서 last_update_date 기준으로 incremental하게 추출한다.
     cursor = mongo_db.purchases.find(
         query,
         projection={"user_id": 1, "course_id": 1, "amount": 1, "purchased_at": 1, "last_update_date": 1},
@@ -71,6 +74,8 @@ def extract_purchases(mongo_db: Database, pg_engine: Engine, mode: str, since: d
                 max_last_update_date = doc_last_update_date
 
     total = extracted + skipped
+
+    # Skip rate가 일정 비율 이상이면 에러를 발생시켜서 ETL을 중단한다. (데이터 품질 문제)
     if total >= SKIP_RATE_MIN_SAMPLE and skipped / total > SKIP_RATE_THRESHOLD:
         raise RuntimeError(f"skip rate {skipped}/{total} exceeds {SKIP_RATE_THRESHOLD:.0%} threshold")
 
@@ -84,15 +89,11 @@ def main() -> None:
     pg_engine = get_pg_engine()
 
     since = get_watermark(pg_engine, "purchases") if mode == "incremental" else None
+
+    # 실제 추출 수행
     result = extract_purchases(mongo_db, pg_engine, mode, since)
     logger.info("purchases: extracted=%d skipped=%d", result.extracted, result.skipped)
 
-    # Use the max last_update_date actually seen among extracted documents
-    # as the watermark, not datetime.now(). Using now() would silently drop
-    # any document updated between cursor-open and this point, since its
-    # last_update_date would fall before the stored watermark and the next
-    # incremental run's `$gt: since` filter would skip it forever.
-    # If nothing was extracted, don't advance the watermark at all.
     if result.extracted > 0 and result.max_last_update_date is not None:
         set_watermark(pg_engine, "purchases", result.max_last_update_date)
 

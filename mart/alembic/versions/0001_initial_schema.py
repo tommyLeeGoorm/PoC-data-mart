@@ -6,7 +6,9 @@ down_revision = None
 branch_labels = None
 depends_on = None
 
-
+# 테스트를 위해 스키마를 설정한다.
+# purchases, enrollments 테이블을 staging 스키마에 raw 테이블로 생성하고
+# mart 스키마에 fact 테이블로 생성한다.
 def upgrade() -> None:
     op.execute("CREATE SCHEMA IF NOT EXISTS staging")
     op.execute("CREATE SCHEMA IF NOT EXISTS mart")
