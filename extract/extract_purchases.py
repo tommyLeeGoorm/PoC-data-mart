@@ -1,7 +1,7 @@
 import logging
 import os
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 
 from pymongo.database import Database
 from sqlalchemy import text
@@ -31,6 +31,7 @@ UPSERT_SQL = text(
 class ExtractResult:
     extracted: int
     skipped: int
+    max_last_update_date: datetime | None = None
 
 
 def extract_purchases(mongo_db: Database, pg_engine: Engine, mode: str, since: datetime | None) -> ExtractResult:
@@ -46,6 +47,7 @@ def extract_purchases(mongo_db: Database, pg_engine: Engine, mode: str, since: d
 
     extracted = 0
     skipped = 0
+    max_last_update_date: datetime | None = None
     with pg_engine.begin() as conn:
         for doc in cursor:
             if any(doc.get(field) is None for field in REQUIRED_FIELDS):
@@ -64,12 +66,15 @@ def extract_purchases(mongo_db: Database, pg_engine: Engine, mode: str, since: d
                 },
             )
             extracted += 1
+            doc_last_update_date = doc["last_update_date"]
+            if max_last_update_date is None or doc_last_update_date > max_last_update_date:
+                max_last_update_date = doc_last_update_date
 
     total = extracted + skipped
     if total >= SKIP_RATE_MIN_SAMPLE and skipped / total > SKIP_RATE_THRESHOLD:
         raise RuntimeError(f"skip rate {skipped}/{total} exceeds {SKIP_RATE_THRESHOLD:.0%} threshold")
 
-    return ExtractResult(extracted=extracted, skipped=skipped)
+    return ExtractResult(extracted=extracted, skipped=skipped, max_last_update_date=max_last_update_date)
 
 
 def main() -> None:
@@ -82,7 +87,14 @@ def main() -> None:
     result = extract_purchases(mongo_db, pg_engine, mode, since)
     logger.info("purchases: extracted=%d skipped=%d", result.extracted, result.skipped)
 
-    set_watermark(pg_engine, "purchases", datetime.now(timezone.utc))
+    # Use the max last_update_date actually seen among extracted documents
+    # as the watermark, not datetime.now(). Using now() would silently drop
+    # any document updated between cursor-open and this point, since its
+    # last_update_date would fall before the stored watermark and the next
+    # incremental run's `$gt: since` filter would skip it forever.
+    # If nothing was extracted, don't advance the watermark at all.
+    if result.extracted > 0 and result.max_last_update_date is not None:
+        set_watermark(pg_engine, "purchases", result.max_last_update_date)
 
 
 if __name__ == "__main__":

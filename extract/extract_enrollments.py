@@ -1,6 +1,6 @@
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import datetime
 
 from pymongo.database import Database
 from sqlalchemy import text
@@ -39,6 +39,7 @@ def extract_enrollments(mongo_db: Database, pg_engine: Engine, mode: str, since:
 
     extracted = 0
     skipped = 0
+    max_last_update_date: datetime | None = None
     with pg_engine.begin() as conn:
         for doc in cursor:
             if any(doc.get(field) is None for field in REQUIRED_FIELDS):
@@ -57,12 +58,15 @@ def extract_enrollments(mongo_db: Database, pg_engine: Engine, mode: str, since:
                 },
             )
             extracted += 1
+            doc_last_update_date = doc["last_update_date"]
+            if max_last_update_date is None or doc_last_update_date > max_last_update_date:
+                max_last_update_date = doc_last_update_date
 
     total = extracted + skipped
     if total >= SKIP_RATE_MIN_SAMPLE and skipped / total > SKIP_RATE_THRESHOLD:
         raise RuntimeError(f"skip rate {skipped}/{total} exceeds {SKIP_RATE_THRESHOLD:.0%} threshold")
 
-    return ExtractResult(extracted=extracted, skipped=skipped)
+    return ExtractResult(extracted=extracted, skipped=skipped, max_last_update_date=max_last_update_date)
 
 
 def main() -> None:
@@ -75,7 +79,11 @@ def main() -> None:
     result = extract_enrollments(mongo_db, pg_engine, mode, since)
     logger.info("enrollments: extracted=%d skipped=%d", result.extracted, result.skipped)
 
-    set_watermark(pg_engine, "enrollments", datetime.now(timezone.utc))
+    # See extract_purchases.main() for why we use the max observed
+    # last_update_date instead of datetime.now() as the watermark, and why
+    # we skip advancing it when nothing was extracted.
+    if result.extracted > 0 and result.max_last_update_date is not None:
+        set_watermark(pg_engine, "enrollments", result.max_last_update_date)
 
 
 if __name__ == "__main__":
