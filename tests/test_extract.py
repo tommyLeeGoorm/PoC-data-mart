@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import text
 
+from extract.db import get_watermark, set_watermark
 from extract.extract_enrollments import extract_enrollments
 from extract.extract_purchases import extract_purchases
 from seed.seed_mock_data import seed
@@ -48,6 +49,20 @@ def test_extract_purchases_skips_malformed_documents(mongo_db, pg_engine):
 
     assert result.extracted == 3
     assert result.skipped == 1
+
+
+def test_extract_purchases_incremental_uses_watermark(mongo_db, pg_engine):
+    seed()
+    extract_purchases(mongo_db, pg_engine, mode="full_refresh", since=None)
+    watermark = datetime.now(timezone.utc)
+    set_watermark(pg_engine, "purchases", watermark)
+
+    result = extract_purchases(
+        mongo_db, pg_engine, mode="incremental", since=get_watermark(pg_engine, "purchases")
+    )
+
+    assert result.extracted == 0
+    assert result.skipped == 0
 
 
 def test_extract_enrollments_happy_path(mongo_db, pg_engine):
