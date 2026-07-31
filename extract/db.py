@@ -1,9 +1,16 @@
 import os
 from datetime import datetime
 
+from dotenv import load_dotenv
 from pymongo import MongoClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
+
+# Loaded once at import time so any script that imports from extract.db
+# (CLI entrypoints, tests, etc.) gets .env picked up automatically.
+# load_dotenv() with no path argument walks up from CWD looking for .env,
+# which is correct since all `make` targets run from the repo root.
+load_dotenv()
 
 
 def get_mongo_client() -> MongoClient:

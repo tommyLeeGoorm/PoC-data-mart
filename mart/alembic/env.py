@@ -2,7 +2,13 @@ import os
 from logging.config import fileConfig
 
 from alembic import context
+from dotenv import load_dotenv
 from sqlalchemy import engine_from_config, pool
+
+# Alembic runs standalone (doesn't import extract.db), so .env must be
+# loaded here too. load_dotenv() with no path walks up from CWD looking
+# for .env, which is correct since `make migrate` runs from the repo root.
+load_dotenv()
 
 config = context.config
 fileConfig(config.config_file_name)
