@@ -1,0 +1,29 @@
+purchases:
+  source_collection: mongo.purchases
+  target_table: mart.fact_purchase
+  fields:
+    _id: {target: id, type: text, note: "mongo _id, not PII, used as PK"}
+    user_id: {target: user_id, type: text}
+    course_id: {target: course_id, type: text}
+    amount: {target: amount, type: numeric}
+    purchased_at: {target: purchased_at, type: timestamptz}
+    last_update_date: {target: last_update_date, type: timestamptz, note: "watermark field for incremental extract + upsert ordering"}
+  excluded_pii_fields: []
+
+enrollments:
+  source_collection: mongo.enrollments
+  target_table: mart.fact_enrollment
+  fields:
+    _id: {target: id, type: text}
+    user_id: {target: user_id, type: text}
+    course_id: {target: course_id, type: text}
+    progress: {target: progress, type: numeric}
+    enrolled_at: {target: enrolled_at, type: timestamptz}
+    last_update_date: {target: last_update_date, type: timestamptz}
+  excluded_pii_fields: []
+
+users:
+  source_collection: mongo.users
+  target_table: null
+  note: "users 컬렉션은 mart로 동기화하지 않는다. user_id(mongo _id)는 FK로만 참조되고, email 등 PII는 MongoDB replica 밖으로 나가지 않는다."
+  excluded_pii_fields: [email]
