@@ -1,4 +1,5 @@
 services:
+  # 원본 데이터 mongoDB
   mongo:
     image: mongo:7
     ports:
@@ -9,6 +10,7 @@ services:
       timeout: 5s
       retries: 10
 
+  # 데이터 마트 postgres
   postgres:
     image: postgres:16
     environment:
@@ -25,6 +27,7 @@ services:
       timeout: 5s
       retries: 10
 
+  # airflow
   airflow-init:
     build:
       context: .
@@ -33,6 +36,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
+      # executor는 LocalExecutor로 설정하여 단일 노드에서 실행되도록 함 (테스트)
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://poc:poc@postgres:5432/airflow
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
@@ -45,6 +49,7 @@ services:
     entrypoint: /bin/bash
     command: -c "airflow db migrate && airflow users create --username admin --password admin --firstname poc --lastname poc --role Admin --email admin@example.com"
 
+  # airflow webserver와 scheduler를 별도의 서비스로 정의
   airflow-webserver:
     build:
       context: .
