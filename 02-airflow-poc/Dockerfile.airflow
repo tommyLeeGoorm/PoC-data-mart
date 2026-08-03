@@ -4,10 +4,24 @@ USER airflow
 
 COPY --chown=airflow:root pyproject.toml /opt/airflow/pyproject.toml
 
-RUN pip install --no-cache-dir \
-    pymongo>=4.8 \
-    sqlalchemy>=2.0 \
-    psycopg2-binary>=2.9 \
-    python-dotenv>=1.0
+WORKDIR /opt/airflow
+
+# pyproject.toml has no [build-system]/packages table (extract/, transform/, etc. are
+# flat top-level dirs, not an installable package — `pip install .`/`-e .` fails with
+# "Multiple top-level packages discovered in a flat-layout"). Instead of a second,
+# separately-maintained dependency list, parse [project].dependencies out of
+# pyproject.toml at build time so it stays the single source of truth.
+RUN pip install --no-cache-dir $(python -c \
+    "import tomllib; deps = tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']; print(' '.join(deps))")
+
+# pyproject.toml's sqlalchemy>=2.0 floor is correct for the host venv (extract/transform/
+# reconcile code only uses future=True/.begin()/text(), all supported since 1.4, so this
+# doesn't change behavior) but conflicts with apache-airflow 2.9.3, which pins its own
+# internal ORM to SQLAlchemy <2.0. Installing >=2.0 in this image breaks Airflow's own
+# webserver/scheduler at import time (MappedAnnotationError from airflow.models). Pin back
+# down to what Airflow's own constraints file allows, after the pyproject.toml-derived
+# install above, rather than lowering pyproject.toml's floor (which is correct for the
+# host environment where this conflict doesn't exist).
+RUN pip install --no-cache-dir "sqlalchemy<2.0,>=1.4.36"
 
 ENV PYTHONPATH=/opt/airflow

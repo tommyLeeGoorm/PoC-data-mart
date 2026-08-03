@@ -46,6 +46,11 @@ services:
       # already-set environment variables.
       MONGO_URI: mongodb://mongo:27017/poc_mart
       POSTGRES_DSN: postgresql+psycopg2://poc:poc@postgres:5432/poc_mart
+      # .env ships ETL_MODE=full_refresh (a sane default for a human's first manual
+      # `make extract` run). Under Airflow we always want incremental so the DAG
+      # actually exercises the watermark path — override it here for the same
+      # reason MONGO_URI/POSTGRES_DSN are overridden above.
+      ETL_MODE: incremental
     volumes:
       - ./dags:/opt/airflow/dags
       - ./extract:/opt/airflow/extract
@@ -53,7 +58,11 @@ services:
       - ./reconcile:/opt/airflow/reconcile
       - ./.env:/opt/airflow/.env
     entrypoint: /bin/bash
-    command: -c "airflow db migrate && airflow users create --username admin --password admin --firstname poc --lastname poc --role Admin --email admin@example.com"
+    # `|| true` on user creation makes this re-runnable: without `docker compose down -v`
+    # first, the admin user already exists on a second `up`, `airflow users create` exits
+    # non-zero, and airflow-webserver/airflow-scheduler (which gate on
+    # service_completed_successfully) would never start.
+    command: -c "airflow db migrate && airflow users create --username admin --password admin --firstname poc --lastname poc --role Admin --email admin@example.com || true"
 
   # airflow webserver와 scheduler를 별도의 서비스로 정의
   airflow-webserver:
@@ -69,6 +78,11 @@ services:
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       MONGO_URI: mongodb://mongo:27017/poc_mart
       POSTGRES_DSN: postgresql+psycopg2://poc:poc@postgres:5432/poc_mart
+      # .env ships ETL_MODE=full_refresh (a sane default for a human's first manual
+      # `make extract` run). Under Airflow we always want incremental so the DAG
+      # actually exercises the watermark path — override it here for the same
+      # reason MONGO_URI/POSTGRES_DSN are overridden above.
+      ETL_MODE: incremental
     volumes:
       - ./dags:/opt/airflow/dags
       - ./extract:/opt/airflow/extract
@@ -92,6 +106,11 @@ services:
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       MONGO_URI: mongodb://mongo:27017/poc_mart
       POSTGRES_DSN: postgresql+psycopg2://poc:poc@postgres:5432/poc_mart
+      # .env ships ETL_MODE=full_refresh (a sane default for a human's first manual
+      # `make extract` run). Under Airflow we always want incremental so the DAG
+      # actually exercises the watermark path — override it here for the same
+      # reason MONGO_URI/POSTGRES_DSN are overridden above.
+      ETL_MODE: incremental
     volumes:
       - ./dags:/opt/airflow/dags
       - ./extract:/opt/airflow/extract

@@ -304,10 +304,26 @@ make test
 
 ## Airflow로 실행
 
+`mart/`(alembic 마이그레이션)와 `seed/`는 Airflow 이미지 안에 들어있지 않습니다 — Airflow
+컨테이너에는 `alembic`도 설치돼 있지 않습니다. 이건 의도된 선택입니다: `migrate`/`seed`는
+컨테이너 재기동 때마다가 아니라 딱 한 번, 공유 Postgres에 대해 실행하면 되는 작업이라 굳이
+Airflow 이미지를 무겁게 만들 필요가 없고, 위 "로컬(스크립트만) 실행" 섹션의 host-side
+tooling(`.env`의 `localhost` 매핑 포트로 같은 `mongo`/`postgres` 컨테이너에 접근)이 이미 이
+작업을 할 수 있습니다. 그래서 **`docker compose up -d --build` 전에 먼저 아래 두 단계를 host에서
+실행해야 합니다**:
+
 ```bash
-docker compose up -d --build   # mongo + postgres + airflow-init/webserver/scheduler
+cp .env.example .env
+make up            # mongo + postgres
+make migrate        # mart/staging 스키마 생성 (staging.raw_pay_logs 등)
+make seed           # 실 스키마 형태 샘플 데이터 시딩
+
+docker compose up -d --build   # airflow-init/webserver/scheduler 추가
 docker compose exec airflow-scheduler airflow dags test poc_pipeline $(date +%Y-%m-%d)
 ```
+
+이 두 단계를 건너뛰면 `extract_pay_logs` task가 `staging.raw_pay_logs` 테이블이 없어서
+실패합니다 (마이그레이션 미실행) — DAG 실행 전에 반드시 먼저 수행하세요.
 
 webserver: http://localhost:8081 (admin/admin)
 
