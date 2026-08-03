@@ -5,7 +5,7 @@ from pymongo.database import Database
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from extract.db import get_mongo_client, get_pg_engine
+from extract.db import get_mongo_client, get_pg_engine, set_skipped_count
 from extract.extract_pay_logs import ExtractResult
 
 logger = logging.getLogger(__name__)
@@ -58,6 +58,10 @@ def extract_products(mongo_db: Database, pg_engine: Engine) -> ExtractResult:
     total = extracted + skipped
     if total >= SKIP_RATE_MIN_SAMPLE and skipped / total > SKIP_RATE_THRESHOLD:
         raise RuntimeError(f"skip rate {skipped}/{total} exceeds {SKIP_RATE_THRESHOLD:.0%} threshold")
+
+    # products는 항상 전체 컬렉션을 다시 읽으므로(full-refresh), 이번 skip 수가 곧 현재 전체
+    # skip 수 — 매번 덮어쓴다 (pay_logs의 incremental 누적과는 다름).
+    set_skipped_count(pg_engine, "products", skipped)
 
     return ExtractResult(extracted=extracted, skipped=skipped, max_last_update_date=None)
 

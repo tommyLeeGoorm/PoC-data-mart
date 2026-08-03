@@ -7,7 +7,14 @@ from pymongo.database import Database
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from extract.db import get_mongo_client, get_pg_engine, get_watermark, set_watermark
+from extract.db import (
+    get_mongo_client,
+    get_pg_engine,
+    get_watermark,
+    increment_skipped_count,
+    set_skipped_count,
+    set_watermark,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +88,15 @@ def extract_pay_logs(mongo_db: Database, pg_engine: Engine, mode: str, since: da
     total = extracted + skipped
     if total >= SKIP_RATE_MIN_SAMPLE and skipped / total > SKIP_RATE_THRESHOLD:
         raise RuntimeError(f"skip rate {skipped}/{total} exceeds {SKIP_RATE_THRESHOLD:.0%} threshold")
+
+    # incremental 모드(watermark 이후 delta만 읽음)에서는 이번에 새로 skip된 문서만 보이므로
+    # 기존 누적치에 더해야 한다. full_refresh(또는 watermark 없는 첫 incremental 실행)는
+    # 컬렉션 전체를 다시 읽으므로 이번 skip 수가 곧 전체 skip 수 — 덮어쓴다.
+    is_incremental_delta = mode == "incremental" and since is not None
+    if is_incremental_delta:
+        increment_skipped_count(pg_engine, "pay_logs", skipped)
+    else:
+        set_skipped_count(pg_engine, "pay_logs", skipped)
 
     return ExtractResult(extracted=extracted, skipped=skipped, max_last_update_date=max_last_update_date)
 

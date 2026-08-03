@@ -6,7 +6,7 @@ from pymongo.database import Database
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from extract.db import get_mongo_client, get_pg_engine
+from extract.db import get_mongo_client, get_pg_engine, get_skipped_count
 
 logger = logging.getLogger(__name__)
 
@@ -36,9 +36,14 @@ def reconcile_pay_logs(mongo_db: Database, pg_engine: Engine) -> None:
             text("SELECT max(last_update_date) FROM staging.raw_pay_logs")
         ).scalar_one()
 
-    if mongo_count != staging_count:
+    # skipped_count는 extract가 REQUIRED_FIELDS 누락으로 legitimately skip한 누적 문서 수
+    # (skip-tolerance, 최대 5%). 그 문서들은 애초에 staging에 들어올 수 없으므로, mongo와
+    # staging의 완전 일치가 아니라 skipped_count만큼의 gap을 허용해야 한다.
+    skipped_count = get_skipped_count(pg_engine, "pay_logs")
+    if mongo_count != staging_count + skipped_count:
         raise ReconciliationError(
-            f"pay_logs count drift: mongo={mongo_count} staging={staging_count}"
+            f"pay_logs count drift: mongo={mongo_count} staging={staging_count} "
+            f"skipped={skipped_count} (expected mongo == staging + skipped)"
         )
     if _as_utc(mongo_max_updated_at) != _as_utc(staging_max_updated_at):
         raise ReconciliationError(
@@ -54,9 +59,11 @@ def reconcile_products(mongo_db: Database, pg_engine: Engine) -> None:
     with pg_engine.begin() as conn:
         staging_count = conn.execute(text("SELECT count(*) FROM staging.raw_products")).scalar_one()
 
-    if mongo_count != staging_count:
+    skipped_count = get_skipped_count(pg_engine, "products")
+    if mongo_count != staging_count + skipped_count:
         raise ReconciliationError(
-            f"products count drift: mongo={mongo_count} staging={staging_count}"
+            f"products count drift: mongo={mongo_count} staging={staging_count} "
+            f"skipped={skipped_count} (expected mongo == staging + skipped)"
         )
     logger.info("products reconciled OK: count=%d", mongo_count)
 
