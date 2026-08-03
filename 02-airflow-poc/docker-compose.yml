@@ -40,6 +40,12 @@ services:
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://poc:poc@postgres:5432/airflow
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      # .env (mounted below) uses host-mapped localhost URIs for host-side tooling;
+      # inside the docker network these service names/ports must be used instead.
+      # These take precedence over .env since load_dotenv() does not override
+      # already-set environment variables.
+      MONGO_URI: mongodb://mongo:27017/poc_mart
+      POSTGRES_DSN: postgresql+psycopg2://poc:poc@postgres:5432/poc_mart
     volumes:
       - ./dags:/opt/airflow/dags
       - ./extract:/opt/airflow/extract
@@ -61,6 +67,8 @@ services:
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://poc:poc@postgres:5432/airflow
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      MONGO_URI: mongodb://mongo:27017/poc_mart
+      POSTGRES_DSN: postgresql+psycopg2://poc:poc@postgres:5432/poc_mart
     volumes:
       - ./dags:/opt/airflow/dags
       - ./extract:/opt/airflow/extract
@@ -82,6 +90,8 @@ services:
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://poc:poc@postgres:5432/airflow
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      MONGO_URI: mongodb://mongo:27017/poc_mart
+      POSTGRES_DSN: postgresql+psycopg2://poc:poc@postgres:5432/poc_mart
     volumes:
       - ./dags:/opt/airflow/dags
       - ./extract:/opt/airflow/extract
