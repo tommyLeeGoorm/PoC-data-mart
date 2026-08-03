@@ -4,6 +4,7 @@ from sqlalchemy import text
 
 from extract.db import get_watermark, set_watermark
 from extract.extract_pay_logs import extract_pay_logs
+from extract.extract_products import extract_products
 from seed.seed_real_schema_data import seed
 
 
@@ -64,3 +65,44 @@ def test_extract_pay_logs_incremental_uses_watermark(mongo_db, pg_engine):
 
     assert result.extracted == 0
     assert result.skipped == 0
+
+
+def test_extract_products_normalizes_legacy_and_v2(mongo_db, pg_engine):
+    seed()
+
+    result = extract_products(mongo_db, pg_engine)
+
+    assert result.extracted == 2
+    assert result.skipped == 0
+    with pg_engine.begin() as conn:
+        v2_row = conn.execute(
+            text("SELECT * FROM staging.raw_products WHERE id = 'prod_v2_1'")
+        ).mappings().first()
+        legacy_row = conn.execute(
+            text("SELECT * FROM staging.raw_products WHERE id = 'prod_legacy_1'")
+        ).mappings().first()
+    assert v2_row["product_code"] == "lec_seed_1"
+    assert v2_row["currency"] == "usd"
+    assert legacy_row["product_code"] == "lec_seed_2"
+    assert legacy_row["currency"] == "krw"  # 레거시엔 unit 필드가 없어 기본값 사용
+    assert legacy_row["price"] == 10000
+
+
+def test_extract_products_is_full_refresh_idempotent(mongo_db, pg_engine):
+    seed()
+    extract_products(mongo_db, pg_engine)
+    extract_products(mongo_db, pg_engine)
+
+    with pg_engine.begin() as conn:
+        count = conn.execute(text("SELECT count(*) FROM staging.raw_products")).scalar_one()
+    assert count == 2
+
+
+def test_extract_products_skips_documents_without_code_or_price(mongo_db, pg_engine):
+    seed()
+    mongo_db.products.insert_one({"_id": "prod_bad", "name": "no code or price"})
+
+    result = extract_products(mongo_db, pg_engine)
+
+    assert result.extracted == 2
+    assert result.skipped == 1
