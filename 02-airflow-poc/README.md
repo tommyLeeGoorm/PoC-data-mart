@@ -96,6 +96,131 @@ flowchart LR
 결론은 아직 안 냈고, 이후 확장(3차 POC 등)에서 실제로 staging이 쓰이는 사례가 생기는지 보고
 판단하기로 함.
 
+### 컬렉션이 100개면 병렬 실행은 어떻게 하나?
+
+지금 `poc_pipeline`은 DAG 하나 안에 `pay_logs`/`products` 두 컬렉션이 순차 체인(`>>`)으로 박혀
+있습니다. 컬렉션이 100개가 되면 이 안에 task 100개를 다 우겨넣고 병렬 브랜치를 그릴 것 같지만,
+실제 프로덕션(`goorm-data-engineering-main/airflow/`, 옛 DA팀 레포)을 보면 그렇게 안 합니다.
+
+**실제로 확인한 패턴**: `dags/custom_dags/` 아래에 `dag-mongo-goorm_pay-pay_logs.py`,
+`dag-mongo-goorm_ide-lectures.py`처럼 **컬렉션 하나당 DAG 파일 하나**가 있고, 총 103개 파일이
+전부 이런 10줄짜리입니다:
+
+```python
+# dag-mongo-goorm_pay-pay_logs.py (실제 파일, 요약 없이 원본 그대로)
+from custom_package.etl_mongo import create_dag_etl_mongo
+from airflow import DAG
+
+create_dag_etl_mongo(
+    source='mongo',
+    database='goorm_pay',
+    collection='pay_logs',
+    redshift_table_name='goorm_pay.pay_info',
+    dag_owner='ezra_oh'
+)
+```
+
+`create_dag_etl_mongo(...)`는 `custom_package/etl_mongo.py`에 정의된 **DAG 팩토리 함수**로,
+호출할 때마다 `dag_id = f"etl-{source}-{database}-{collection}"` 형태의 독립된 DAG를 하나
+찍어냅니다. 즉 "병렬 실행"은 한 DAG 안에서 코드로 짜는 게 아니라, **Airflow 스케줄러가 애초에
+독립적인 DAG 100개를 동시에 굴리는 것**으로 해결됩니다. 각 DAG는 자기만의 스케줄/재시도/파라미터를
+가지고, 서로의 실행 여부와 무관하게 동작합니다.
+
+이 패턴을 우리 POC에 적용한다면: `extract_pay_logs.py`/`extract_products.py`처럼 컬렉션별
+스크립트를 매번 새로 쓰는 대신, `dags/poc_pipeline.py`를 컬렉션 목록을 순회하며
+`create_dag(collection_name, ...)`을 호출하는 **팩토리 함수**로 바꾸는 게 다음 확장 방향이 될 것
+같습니다.
+
+### 그럼 동시에 몇 개까지 돌아가는 건가 — 자원은 누가 제한하나?
+
+DAG를 100개로 늘려도 "동시에 몇 개까지 실제로 실행되는지"는 Airflow의 스케줄러/실행기 레벨
+설정이 결정합니다 (앱 코드가 직접 세는 게 아님):
+
+- `parallelism` (전역, 클러스터 전체에서 동시 실행 가능한 task instance 총 개수)
+- `max_active_tasks_per_dag` / DAG별 `concurrency` (DAG 하나가 동시에 띄울 수 있는 task 수)
+- `max_active_runs` (같은 DAG의 여러 실행(run)이 겹칠 수 있는지)
+- **Pool** — "이 그룹의 task는 동시에 N개까지만" 같은 논리적 자원 그룹. 예를 들어 MongoDB
+  커넥션을 너무 많이 열지 않도록 `mongo_extract_pool` 같은 걸 만들어서 모든 extract task가
+  거기 소속되게 하면, DAG가 몇 개든 MongoDB로 가는 동시 연결 수는 항상 N개로 제한됩니다.
+
+즉 "task마다 자원을 너무 많이 차지하면?"에 대한 프로덕션의 답은 두 가지입니다: (1) 애초에 무거운
+작업(Spark 집계 등)은 Airflow worker 안에서 안 돌리고 별도 컴퓨팅 클러스터로 넘긴다 (바로 아래
+항목), (2) 그래도 남는 가벼운 task들은 Pool/parallelism 설정으로 동시 실행 개수 자체를 제한한다.
+
+### Airflow가 실제로 데이터 처리를 하는가?
+
+레퍼런스 레포를 보면 **아니오**입니다. `etl_mongo.py`의 태스크들을 보면:
+
+```python
+emr_start_job_operator = EmrServerlessStartJobOperator(
+    task_id="start-emr-job",
+    application_id=emr_app_id,
+    job_driver={"sparkSubmit": {"entryPoint": f"s3://.../etl-{self.name}.py", ...}},
+    ...
+)
+```
+
+Airflow는 **EMR Serverless(관리형 Spark)에게 "이 스크립트를 돌려라"라고 job을 제출하고 결과를
+기다리기만** 합니다. 실제 MongoDB→S3 추출, Parquet 변환, Redshift COPY 같은 무거운 연산은 전부
+별도 Spark 클러스터에서 일어나고, Airflow worker 프로세스는 그동안 API 호출/폴링만 하니까 CPU/메모리를
+거의 안 씁니다. 그래서 "extract→transform→reconcile을 DAG 안에서 병렬로 돌리면 자원을 많이
+먹지 않나"라는 질문 자체가 프로덕션에서는 성립하지 않습니다 — **무거운 일은 Airflow 밖에서
+일어나기 때문**입니다.
+
+우리 POC는 지금 반대입니다: `extract_pay_logs.py` 등이 Airflow worker 컨테이너 **안에서**
+직접 pymongo/psycopg2로 실행됩니다. 데이터가 몇 건 안 되는 POC 규모라 문제없지만, 데이터가
+커지면 이 구조는 그대로 못 씁니다 — 다음 항목(Operator 선택)이 바로 이 확장 지점과 연결됩니다.
+
+### BashOperator 대신 PythonOperator, 혹은 KubernetesPodOperator는?
+
+**PythonOperator** — 기술적으로 당연히 가능하고, 실제로 레퍼런스 레포는 `PythonOperator`를
+씁니다. 다만 특이한 방식으로: 직접 `EmrServerlessStartJobOperator` 같은 다른 Operator 객체를
+만들어서 `python_callable` 안에서 `.execute(context=None)`으로 수동 호출합니다
+(`emr_start_job_operator_python()` 참고). 이렇게 하는 이유는 "`params`로 받은 조건에 따라
+아예 task를 건너뛴다"(`emr_create_app`을 만들지 말지 등) 같은 분기를, Airflow의 선언적
+`>>` 의존성 그래프만으로는 표현하기 까다롭기 때문입니다. `PythonOperator`를 쓰면 이런 유연함을
+얻지만, 대신 우리가 지금 지키고 있는 "스크립트는 Airflow를 몰라야 한다" 원칙이 깨집니다 — 함수를
+Airflow 프로세스 안에서 직접 호출하면, 그 함수가 `sys.exit()`을 부르거나 무한루프에 빠졌을 때
+같은 worker 프로세스에 있는 다른 task에도 영향을 줄 위험이 생깁니다 (`BashOperator`는 완전히
+별도 프로세스라 이 위험이 없음).
+
+**KubernetesPodOperator** — 이건 레퍼런스 레포 어디에도 안 쓰이고 있어서(`grep`으로 전체 확인),
+아직 이 팀도 안 가본 길입니다. 개념은: task 하나가 **자기만의 Pod**로 뜹니다. 즉:
+
+- task마다 `resources: {requests: {cpu, memory}, limits: {cpu, memory}}`를 K8s 스펙으로
+  명시적으로 선언할 수 있어서, "이 task가 자원을 너무 많이 쓰면?"이라는 질문에 대한 답이
+  Airflow 설정이 아니라 **쿠버네티스 스케줄러의 표준 자원 격리**로 넘어갑니다.
+- task마다 완전히 독립된 컨테이너라 Airflow worker 프로세스 자체의 자원과 무관합니다
+  (`LocalExecutor`는 결국 다 같은 worker 프로세스/컨테이너를 공유).
+- 컬렉션마다 다른 이미지(예: 무거운 pandas 처리가 필요한 컬렉션만 별도 이미지)를 쓸 수도 있음.
+- 트레이드오프: Pod가 뜨는 데 시간이 걸려서 (이미지 pull, 스케줄링) `BashOperator`보다 task 시작이
+  느립니다. 그리고 K8s 클러스터·이미지 레지스트리·RBAC·(DB에 접근하려면) 네트워크 정책까지
+  신경 쓸 게 늘어나서 디버깅 표면이 넓어집니다.
+
+말씀하신 "추후 쿠버네티스에 올릴 것"과 정확히 맞아떨어지는 지점이라, `KubernetesExecutor` +
+`KubernetesPodOperator` 조합은 3차 POC 후보로 남겨두는 게 좋을 것 같습니다 — 이 레포에도
+참고할 기존 사례가 없어서, 새로 검증이 필요한 영역입니다.
+
+### 레퍼런스 레포에서 가져올 것 / 안 가져올 것
+
+`/Users/taek/Desktop/goorm/goorm-data-engineering-main/airflow`를 훑어보고 판단한 것:
+
+**가져오면 좋은 것**
+- **DAG 팩토리 함수 패턴** — 컬렉션이 늘어날 때 DAG 파일이 아니라 팩토리 호출 한 줄만 늘리는 구조.
+- **`params`로 런타임에 `etl_mode`(full_refresh/incremental/backfill) 선택** — 지금 우리는
+  `ETL_MODE` 환경변수로 고정해뒀는데, Airflow UI에서 트리거할 때 파라미터로 고를 수 있게 하면
+  드리프트 복구용 수동 백필이 훨씬 편해짐.
+- **`on_failure_callback`으로 Slack 알림** — 우리 스펙은 "Airflow UI에서 실패를 확인하는 것으로
+  충분"하다고 범위를 좁혔지만(설계 스펙의 Scope-out 참고), 이건 로컬 POC라서 그런 거고 실제
+  운영에서는 이 패턴이 바로 필요해질 것.
+
+**안 가져와도 되는 것**
+- **EMR Serverless(Spark)/Redshift 특화 로직** — 우리 데이터 볼륨(수백~수천 건)엔 Spark
+  클러스터가 과함. 데이터가 훨씬 커지기 전까지는 지금처럼 Airflow worker 안에서 직접
+  처리해도 충분.
+- **MongoDB URI를 `env_key` 분기로 여러 서비스(goorm_ide/goorm_pay/arkain 등)에 맞춰 조립하는
+  로직** — 지금은 컬렉션이 2개뿐이라 `.env` 하나로 충분, 컬렉션이 실제로 늘어날 때 다시 볼 것.
+
 ## 1차 POC와의 차이
 
 - 데이터 소스: mock(`purchases`/`enrollments`) → 실 스키마(`pay_logs`/`products`, `goorm_pay` DB 기준)
