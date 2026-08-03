@@ -156,3 +156,13 @@ VSCode 확장(PostgreSQL, SQLTools 등)이나 `psql`로 접속:
 내부 메타데이터는 같은 Postgres 서버 안 별도 `airflow` database에 들어있으며(컨테이너를 새로
 안 띄우기 위한 결정 — `init/001-create-airflow-db.sql` 참고), 이 프로젝트 데이터(`poc_mart`)와는
 완전히 분리되어 있습니다.
+
+**스키마 탐색기** — `poc_mart` 안에 `mart`(`dim_product`, `fact_purchase`, `pipeline_state`)와
+`staging`(`raw_pay_logs`, `raw_products`) 두 스키마가 분리되어 있는 모습:
+
+![Postgres 스키마 탐색기](docs/screenshots/db-schema-explorer.png)
+
+**`mart.fact_purchase` 조회 결과** — 시딩된 3건. `currency`가 `krw`/`KRW`/`usd`로 제각각인 것도
+(실데이터의 지저분함을 그대로 반영한 시딩) 볼 수 있음:
+
+![fact_purchase 조회 결과](docs/screenshots/db-fact-purchase.png)
