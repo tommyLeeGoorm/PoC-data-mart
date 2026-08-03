@@ -96,6 +96,31 @@ flowchart LR
 결론은 아직 안 냈고, 이후 확장(3차 POC 등)에서 실제로 staging이 쓰이는 사례가 생기는지 보고
 판단하기로 함.
 
+### extract 결과를 메모리에 들고 있다가 transform에 바로 넘기면 안 되나?
+
+"staging에 썼다가 transform이 다시 읽어오는 대신, extract가 결과를 메모리(리스트)로 들고 있다가
+그대로 transform에 넘겨주면 SQL 왕복을 아낄 수 있지 않나?"라는 아이디어. 직관은 맞지만 **Airflow의
+task 경계** 때문에 그대로는 안 된다.
+
+- `extract_pay_logs`와 `transform`은 서로 다른 Airflow task이고, 각각 **별도 OS 프로세스**로
+  실행된다(바로 위 PythonOperator 논의와 같은 이유). 프로세스 A가 메모리에 들고 있는 파이썬
+  리스트는 프로세스 A가 끝나는 순간 사라지고, 프로세스 B는 절대 접근할 수 없다.
+- Airflow에서 task끼리 값을 주고받는 공식 방법은 XCom인데, 이것도 내부적으로는 Airflow
+  메타데이터 DB에 값을 저장했다가 다음 task가 다시 읽는 방식이라 "DB를 안 거친다"는 목적 자체를
+  못 이룬다. 게다가 XCom은 작은 메타데이터용으로 설계돼서(Postgres 백엔드 기준 대략 수십 KB
+  제한) 전체 row 리스트를 담기엔 애초에 용도가 아니다.
+- **유일하게 되는 방법**: extract와 transform을 아예 하나의 task(하나의 프로세스)로 합치는 것.
+  이건 실제로 가능한 설계이고, 사실상 위의 "staging이 정말 필요한가" 고민과 같은 지점으로
+  다시 돌아온다 — staging을 없애는 것과 "메모리로 직접 넘기는 것"은 결국 같은 리팩터링이다.
+
+**트레이드오프**: 지금 규모(`transform`이 `INSERT ... SELECT` 한 줄)에서는 SQL 왕복 비용 자체가
+무시할 수준이라, 합쳐도 손해는 거의 없다. 하지만 (1) 합치면 transform 로직만 버그 수정 후
+재실행하고 싶을 때도 Mongo를 다시 긁어야 하고 — 실 dev 클러스터는 여러 서비스가 공유하는
+자원이라 불필요한 재조회가 부담일 수 있음(이번 세션 초반에 확인한 사실), (2) `reconcile`이
+"extract가 문제인지 transform이 문제인지"를 구분할 지점(Mongo↔staging)이 사라짐. 즉 이 판단은
+"SQL 쿼리 1번의 비용" 문제가 아니라 "Mongo를 재조회해야 하는 빈도"와 "장애 원인을 구분할 수
+있는지"의 문제로 봐야 한다.
+
 ### 컬렉션이 100개면 병렬 실행은 어떻게 하나?
 
 지금 `poc_pipeline`은 DAG 하나 안에 `pay_logs`/`products` 두 컬렉션이 순차 체인(`>>`)으로 박혀
@@ -171,18 +196,50 @@ Airflow는 **EMR Serverless(관리형 Spark)에게 "이 스크립트를 돌려�
 직접 pymongo/psycopg2로 실행됩니다. 데이터가 몇 건 안 되는 POC 규모라 문제없지만, 데이터가
 커지면 이 구조는 그대로 못 씁니다 — 다음 항목(Operator 선택)이 바로 이 확장 지점과 연결됩니다.
 
+### "스크립트는 Airflow를 몰라야 한다" 원칙은 왜 나왔나
+
+이 프로젝트만의 특이한 규칙이 아니라, 1차 POC(`01-script-PoC/`) 설계 때부터 있던 제약("Airflow는
+순수 오케스트레이션 계층")이 그대로 이어진 것이고, 데이터 엔지니어링에서 흔히 "DAG는 얇게(thin
+DAGs), 비즈니스 로직은 DAG 밖에"라고 부르는 일반적인 원칙과 같은 맥락이다. 이렇게 하면:
+
+- **Airflow 없이 테스트 가능** — 지금 pytest 18개가 Airflow 컨테이너 없이 다 통과하는 이유가
+  이것. 함수가 Airflow의 task context(`**context`)를 몰라도 되니 순수 함수로 테스트할 수 있음.
+- **로컬 디버깅이 쉬움** — 문제가 생기면 Airflow 로그를 뒤지는 대신 `python -m extract.extract_pay_logs`를
+  터미널에서 그대로 실행해서 원인을 볼 수 있음.
+- **오케스트레이터를 바꿔도 로직은 안 바뀜** — "언제/어떤 순서로/실패시 재시도"(오케스트레이션)와
+  "실제로 뭘 하는지"(비즈니스 로직)는 변하는 속도가 다른 별개의 관심사.
+
 ### BashOperator 대신 PythonOperator, 혹은 KubernetesPodOperator는?
 
-**PythonOperator** — 기술적으로 당연히 가능하고, 실제로 레퍼런스 레포는 `PythonOperator`를
-씁니다. 다만 특이한 방식으로: 직접 `EmrServerlessStartJobOperator` 같은 다른 Operator 객체를
-만들어서 `python_callable` 안에서 `.execute(context=None)`으로 수동 호출합니다
-(`emr_start_job_operator_python()` 참고). 이렇게 하는 이유는 "`params`로 받은 조건에 따라
-아예 task를 건너뛴다"(`emr_create_app`을 만들지 말지 등) 같은 분기를, Airflow의 선언적
-`>>` 의존성 그래프만으로는 표현하기 까다롭기 때문입니다. `PythonOperator`를 쓰면 이런 유연함을
-얻지만, 대신 우리가 지금 지키고 있는 "스크립트는 Airflow를 몰라야 한다" 원칙이 깨집니다 — 함수를
-Airflow 프로세스 안에서 직접 호출하면, 그 함수가 `sys.exit()`을 부르거나 무한루프에 빠졌을 때
-같은 worker 프로세스에 있는 다른 task에도 영향을 줄 위험이 생깁니다 (`BashOperator`는 완전히
-별도 프로세스라 이 위험이 없음).
+**PythonOperator는 절대 "의미없는" Operator가 아니다** — 먼저 정정할 게 있다. Airflow는
+`LocalExecutor`든 뭐든 **task마다 별도 OS 프로세스**로 실행한다(`BashOperator`든
+`PythonOperator`든 이미 서로 격리되어 있음 — "PythonOperator를 쓰면 다른 task까지 위험해진다"는
+건 틀린 주장이니 주의). `PythonOperator`(그리고 후속 `@task` TaskFlow API)는 실제로 Airflow에서
+가장 널리 쓰이는 Operator 중 하나이고, 다음 경우엔 오히려 이게 정답에 가깝다:
+
+- **XCom** — task 사이에 값을 직접 주고받고 싶을 때. `BashOperator`는 stdout 파싱 같은 걸로
+  억지로 해야 하지만 `PythonOperator`는 함수의 리턴값이 자연스럽게 다음 task로 전달됨.
+- **동적 task 생성**(Dynamic Task Mapping, `.expand()`) — "컬렉션 목록을 런타임에 받아서 그
+  개수만큼 task를 만들어라" 같은 건 파이썬 콜러블이라야 자연스러움.
+- **Airflow 자체에만 의미 있는 로직** — 레퍼런스 레포의 `emr_create_app`이 정확히 이 경우.
+  "UI에서 준 `params['create_emr_app']`이 True일 때만 EMR 앱을 만들어라"는, 애초에 Airflow
+  밖에서는 존재할 이유가 없는 로직이라 억지로 독립 스크립트로 뽑을 필요가 없음.
+
+**그럼 우리는 왜 BashOperator를 골랐나 — 진짜 이유**:
+
+1. **DAG 파싱 비용.** Airflow 스케줄러는 모든 DAG 파일을 주기적으로 계속 다시 읽는다. `PythonOperator`를
+   쓰려면 DAG 파일 최상단에 `from extract.extract_pay_logs import main`처럼 **반드시 import**해야
+   하는데, 그러면 `pymongo`/`sqlalchemy` 같은 무거운 의존성이 **스케줄러가 파싱할 때마다** 매번
+   로드된다. `BashOperator`는 `bash_command`가 그냥 문자열이라 아무것도 import 안 함. 컬렉션이
+   100개(DAG 파일 100개)가 되면 이 차이가 스케줄러 전체의 DAG 처리 지연으로 누적될 수 있음.
+2. **`make extract`와 100% 동일한 실행 경로.** `BashOperator`는 사람이 터미널에서 치는 명령어를
+   말 그대로 실행하지만, `PythonOperator`는 그 함수를 Airflow의 task 프로세스 안에서 직접
+   호출하는 거라 미묘하게 다르게 동작할 여지(예: `logging.basicConfig()`를 여러 곳에서 호출할 때의
+   핸들러 중복 등록)가 생김.
+
+정리: `PythonOperator`가 나빠서가 아니라, 둘이 최적화하는 지점이 다르다. Airflow 안에서 값을
+주고받거나 Airflow 전용 로직을 짤 땐 `PythonOperator`, "스크립트가 Airflow 유무와 무관하게
+완전히 동일하게 동작해야 한다"를 우선할 땐 `BashOperator` — 이번엔 후자를 우선했다.
 
 **KubernetesPodOperator** — 이건 레퍼런스 레포 어디에도 안 쓰이고 있어서(`grep`으로 전체 확인),
 아직 이 팀도 안 가본 길입니다. 개념은: task 하나가 **자기만의 Pod**로 뜹니다. 즉:
