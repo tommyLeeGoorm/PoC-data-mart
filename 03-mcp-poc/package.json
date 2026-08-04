@@ -30,5 +30,10 @@
     "@types/node": "latest",
     "@types/jsonwebtoken": "latest",
     "@types/pg": "latest"
+  },
+  "overrides": {
+    "jwks-rsa": {
+      "jose": "^5.9.6"
+    }
   }
 }

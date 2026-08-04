@@ -1,0 +1,100 @@
+import jwt, { type JwtPayload } from "jsonwebtoken";
+import jwksClient from "jwks-rsa";
+
+export class AuthError extends Error {
+  statusCode: number;
+  constructor(message: string, statusCode: number) {
+    super(message);
+    this.name = "AuthError";
+    this.statusCode = statusCode;
+  }
+}
+
+const ROLE_TO_DB_ROLE: Record<
+  string,
+  "mart_reader_engineer" | "mart_reader_viewer"
+> = {
+  "mart-engineer": "mart_reader_engineer",
+  "mart-viewer": "mart_reader_viewer",
+};
+
+function getJwksClient() {
+  return jwksClient({ jwksUri: process.env.KEYCLOAK_JWKS_URL! });
+}
+
+export function verifyToken(token: string): Promise<JwtPayload> {
+  const client = getJwksClient();
+
+  const getKey: jwt.GetPublicKeyOrSecret = (header, callback) => {
+    if (!header.kid) {
+      callback(new Error("token header missing kid"));
+      return;
+    }
+    client.getSigningKey(header.kid, (err, key) => {
+      if (err || !key) {
+        callback(err ?? new Error("no signing key"));
+        return;
+      }
+      callback(null, key.getPublicKey());
+    });
+  };
+
+  return new Promise((resolve, reject) => {
+    jwt.verify(
+      token,
+      getKey,
+      { issuer: process.env.KEYCLOAK_ISSUER, algorithms: ["RS256"] },
+      (err, decoded) => {
+        if (err || !decoded || typeof decoded === "string") {
+          reject(
+            new AuthError(
+              `invalid token: ${err?.message ?? "malformed payload"}`,
+              401
+            )
+          );
+          return;
+        }
+        resolve(decoded);
+      }
+    );
+  });
+}
+
+export function extractRole(claims: JwtPayload): string {
+  const roles: string[] = (claims as any).realm_access?.roles ?? [];
+  for (const role of roles) {
+    if (role in ROLE_TO_DB_ROLE) return role;
+  }
+  throw new AuthError("no known mart role in token", 403);
+}
+
+export function roleToDbRole(
+  realmRole: string
+): "mart_reader_engineer" | "mart_reader_viewer" {
+  const dbRole = ROLE_TO_DB_ROLE[realmRole];
+  if (!dbRole) throw new AuthError(`unknown realm role: ${realmRole}`, 403);
+  return dbRole;
+}
+
+export async function fetchToken(
+  username: string,
+  password: string
+): Promise<string> {
+  const response = await fetch(process.env.KEYCLOAK_TOKEN_URL!, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: process.env.KEYCLOAK_CLIENT_ID!,
+      grant_type: "password",
+      username,
+      password,
+    }),
+  });
+  if (!response.ok) {
+    throw new Error(
+      `token fetch failed: ${response.status} ${await response.text()}`
+    );
+  }
+  const data = (await response.json()) as { access_token: string };
+  return data.access_token;
+}
