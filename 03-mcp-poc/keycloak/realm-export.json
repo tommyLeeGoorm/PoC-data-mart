@@ -21,6 +21,8 @@
     {
       "username": "engineer1",
       "email": "engineer1@example.com",
+      "firstName": "Engineer",
+      "lastName": "One",
       "enabled": true,
       "emailVerified": true,
       "credentials": [{ "type": "password", "value": "engineer1pw", "temporary": false }],
@@ -29,6 +31,8 @@
     {
       "username": "viewer1",
       "email": "viewer1@example.com",
+      "firstName": "Viewer",
+      "lastName": "One",
       "enabled": true,
       "emailVerified": true,
       "credentials": [{ "type": "password", "value": "viewer1pw", "temporary": false }],
