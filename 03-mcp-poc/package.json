@@ -1,0 +1,34 @@
+{
+  "name": "mcp-keycloak-poc",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run",
+    "migrate": "node-pg-migrate up -m migrations --envPath .env",
+    "seed": "tsx seed/seedMartData.ts",
+    "dev": "tsx watch src/app.ts",
+    "start": "node dist/app.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "latest",
+    "@modelcontextprotocol/hono": "latest",
+    "@hono/node-server": "latest",
+    "hono": "latest",
+    "zod": "latest",
+    "jsonwebtoken": "latest",
+    "jwks-rsa": "latest",
+    "pg": "latest",
+    "dotenv": "latest"
+  },
+  "devDependencies": {
+    "typescript": "latest",
+    "tsx": "latest",
+    "vitest": "latest",
+    "node-pg-migrate": "latest",
+    "@types/node": "latest",
+    "@types/jsonwebtoken": "latest",
+    "@types/pg": "latest"
+  }
+}
