@@ -1,0 +1,38 @@
+{
+  "realm": "mart-poc",
+  "enabled": true,
+  "roles": {
+    "realm": [
+      { "name": "mart-engineer", "description": "mart 스키마 전체 조회 가능" },
+      { "name": "mart-viewer", "description": "mart.dim_product만 조회 가능" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "mcp-server",
+      "publicClient": true,
+      "enabled": true,
+      "directAccessGrantsEnabled": true,
+      "standardFlowEnabled": false,
+      "protocol": "openid-connect"
+    }
+  ],
+  "users": [
+    {
+      "username": "engineer1",
+      "email": "engineer1@example.com",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "engineer1pw", "temporary": false }],
+      "realmRoles": ["mart-engineer"]
+    },
+    {
+      "username": "viewer1",
+      "email": "viewer1@example.com",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "viewer1pw", "temporary": false }],
+      "realmRoles": ["mart-viewer"]
+    }
+  ]
+}
