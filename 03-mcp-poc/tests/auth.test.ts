@@ -3,6 +3,7 @@ import {
   AuthError,
   extractRole,
   fetchToken,
+  requireEmail,
   roleToDbRole,
   verifyToken,
 } from "../src/auth.js";
@@ -49,5 +50,23 @@ describe("auth", () => {
   it("maps realm roles to db roles", () => {
     expect(roleToDbRole("mart-engineer")).toBe("mart_reader_engineer");
     expect(roleToDbRole("mart-viewer")).toBe("mart_reader_viewer");
+  });
+
+  it("accepts claims with a valid email", () => {
+    expect(requireEmail({ email: "engineer1@example.com" } as any)).toBe(
+      "engineer1@example.com"
+    );
+  });
+
+  it("rejects claims missing the email claim with 401", () => {
+    expect(() => requireEmail({} as any)).toThrowError(
+      expect.objectContaining({ statusCode: 401 } satisfies Partial<AuthError>)
+    );
+  });
+
+  it("rejects claims with a non-string email with 401", () => {
+    expect(() => requireEmail({ email: 42 } as any)).toThrowError(
+      expect.objectContaining({ statusCode: 401 } satisfies Partial<AuthError>)
+    );
   });
 });

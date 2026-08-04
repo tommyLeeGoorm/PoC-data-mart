@@ -76,6 +76,18 @@ export function roleToDbRole(
   return dbRole;
 }
 
+// Keycloak은 사용자에게 email이 설정되지 않았거나 "email" OIDC scope가 부여되지 않으면
+// claims에서 email을 통째로 생략할 수 있다. 검증 없이 통과시키면 undefined가 감사 로그의
+// user_email(NOT NULL) 컬럼까지 흘러가서, 원래 발생한 에러 대신 감사 로깅 INSERT 실패라는
+// 훨씬 헷갈리는 에러로 가려지게 된다. 여기서 일찍, 명확한 401로 막는다.
+export function requireEmail(claims: JwtPayload): string {
+  const email = (claims as { email?: unknown }).email;
+  if (typeof email !== "string" || email.length === 0) {
+    throw new AuthError("token missing required email claim", 401);
+  }
+  return email;
+}
+
 export async function fetchToken(
   username: string,
   password: string
