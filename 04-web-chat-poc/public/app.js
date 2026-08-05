@@ -1,6 +1,10 @@
 async function checkSession() {
-  const response = await fetch("/api/chat", { method: "OPTIONS" });
-  return response.status !== 401;
+  try {
+    const response = await fetch("/api/chat", { method: "OPTIONS" });
+    return response.status !== 401;
+  } catch (err) {
+    return false;
+  }
 }
 
 function appendMessage(role, text) {
@@ -35,8 +39,12 @@ async function init() {
       window.location.href = "/login";
       return;
     }
-    const data = await response.json();
-    appendMessage("assistant", data.answer ?? data.error ?? "오류가 발생했습니다.");
+    try {
+      const data = await response.json();
+      appendMessage("assistant", data.answer ?? data.error ?? "오류가 발생했습니다.");
+    } catch (err) {
+      appendMessage("assistant", "응답을 처리하지 못했습니다.");
+    }
   });
 }
 
