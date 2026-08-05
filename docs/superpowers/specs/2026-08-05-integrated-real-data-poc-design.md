@@ -82,53 +82,61 @@ LLM에게 스키마만 주면 반드시 `ON pay.product_id = lecture.id`라고 �
 
 ```mermaid
 flowchart TB
-    subgraph Src["데이터 소스"]
+    subgraph Src["데이터 소스 (호스트 / 외부)"]
         DevPay[("dev goorm_pay<br/>pay_logs, products<br/>읽기 전용")]
         DevIde[("dev goorm_ide<br/>users, lectures<br/>읽기 전용")]
         LocalMongo[("로컬 Mongo :27021<br/>테스트 데이터")]
+        PG[("Postgres :55436<br/>staging + mart")]
+        KC["Keycloak :8085"]
     end
 
-    subgraph Pipe["적재 파이프라인 (Airflow + Cosmos)"]
-        Extract["extract (Python)<br/>화이트리스트 projection"]
-        Staging[("staging 스키마<br/>raw_pay_logs, raw_products<br/>raw_users, raw_lectures")]
-        Dbt["dbt 모델<br/>정직한 이름으로 개명 + dedup"]
-        Mart[("mart 스키마<br/>fact_purchase<br/>dim_user, dim_lecture")]
-    end
-
-    subgraph K8s["로컬 k8s"]
-        MCP["MCP 서버 (ClusterIP)<br/>query_mart / list_mart_tables<br/>get_schema_guide ★신규<br/>JWT(aud 검증) · role 권한 · 감사로그"]
+    subgraph K8s["minikube (CNI=calico)"]
+        subgraph AF["Airflow"]
+            Sched["scheduler / webserver"]
+            ExtPod["extract Pod<br/>06-poc-extract 이미지<br/>화이트리스트 projection"]
+            DbtPod["dbt Pod<br/>06-poc-dbt 이미지<br/>개명 + dedup"]
+        end
+        MCP["MCP 서버 (ClusterIP)<br/>query_mart · list_mart_tables<br/>get_schema_guide ★신규<br/>JWT(aud 검증) · role 권한 · 감사로그"]
         Web["웹 채팅 백엔드<br/>Keycloak PKCE · TokenHub 호출"]
     end
 
     UI["브라우저"]
-    KC["Keycloak :8085"]
     TH["TokenHub<br/>(사내 LLM 게이트웨이)"]
 
-    DevPay --> Extract
-    DevIde --> Extract
-    LocalMongo --> Extract
-    Extract --> Staging --> Dbt --> Mart
-    Mart --> MCP
+    Sched -->|"KubernetesPodOperator<br/>(in-cluster 인증)"| ExtPod
+    Sched -->|"Cosmos<br/>ExecutionMode.KUBERNETES"| DbtPod
+    DevPay & DevIde & LocalMongo -->|"host.minikube.internal"| ExtPod
+    ExtPod -->|"staging"| PG
+    DbtPod -->|"staging → mart"| PG
+    PG --> MCP
     Web -->|"TLS · NetworkPolicy로<br/>이 경로만 허용"| MCP
     UI --> Web
     Web <-->|"Auth Code + PKCE"| KC
     MCP -->|"JWKS 검증"| KC
     Web <-->|"x-client-id"| TH
 
-    style Dbt fill:#1f2d1f,stroke:#61af6c
+    style DbtPod fill:#1f2d1f,stroke:#61af6c
+    style ExtPod fill:#1f2d1f,stroke:#61af6c
     style MCP fill:#1f2d3d,stroke:#61afef
 ```
 
+dbt는 5차 POC에서 쓴 Cosmos를 유지하되 `ExecutionMode.KUBERNETES`로 바꾼다. Cosmos가 내부적으로
+`KubernetesPodOperator`를 쓰므로 "dbt 모델 하나 = Pod 하나"가 되고, 5차에서 겪은 protobuf 충돌을
+격리 venv로 우회할 필요 자체가 없어진다.
+
 ### 포트 배정 (기존 POC와 충돌 없음)
 
-| 서비스 | 포트 | 기존 사용 중 |
-|---|---|---|
-| 로컬 Mongo | 27021 | 27018~27020 |
-| Postgres | 55436 | 55432~55435 |
-| Airflow | 8084 | 8081~8083 |
-| Keycloak | 8085 | 8082 |
-| MCP 서버 | 8091 | 8090 |
-| 웹 채팅 | 3001 | 3000 |
+호스트에서 docker-compose로 뜨는 것만 포트를 잡는다. k8s 안의 서비스는 ClusterIP이며,
+Airflow UI와 웹 채팅은 `kubectl port-forward`로 접근한다.
+
+| 서비스 | 위치 | 포트 | 기존 사용 중 |
+|---|---|---|---|
+| 로컬 Mongo | docker-compose | 27021 | 27018~27020 |
+| Postgres | docker-compose | 55436 | 55432~55435 |
+| Keycloak | docker-compose | 8085 | 8082 |
+| Airflow UI | k8s (port-forward) | 8084 | 8081~8083 |
+| 웹 채팅 | k8s (port-forward) | 3001 | 3000 |
+| MCP 서버 | k8s (ClusterIP, 외부 노출 없음) | 8091 | 8090 |
 
 ---
 
@@ -254,7 +262,10 @@ introspection을 호출해야 하고, 그건 지연시간과 Keycloak 부하를 
 ### 5-3. 서비스 간 통신
 
 - MCP 서버를 **ClusterIP로만** 노출 (Ingress 없음) → 클러스터 외부에서 직접 접근 불가
-- **NetworkPolicy**로 웹 채팅 Pod에서 오는 트래픽만 허용
+- **NetworkPolicy**로 `app=web-chat` 라벨 Pod에서 오는 트래픽만 허용 — 6-1에서 실제 차단
+  동작을 검증한 패턴이다. **단, Calico CNI가 전제**이며 기본 CNI에서는 아무 효과가 없다
+  (6-1 참고). 클러스터 생성 명령에 `--cni=calico`가 빠지면 이 통제가 조용히 사라지므로,
+  README와 Makefile에 이 옵션을 고정하고 테스트로도 검증한다.
 - 그 구간도 **자체 서명 인증서로 TLS** 적용 (인증서는 k8s Secret으로 주입)
 
 개발자가 직접 MCP를 테스트할 때는 `kubectl port-forward`를 쓴다.
@@ -268,21 +279,69 @@ k8s 매니페스트에는 실제 값이 들어가지 않도록 `Secret` 템플�
 
 ## 6. k8s 배포 범위
 
-**배포 대상**: MCP 서버, 웹 채팅 백엔드(+정적 UI)
-**배포 대상 아님**: Postgres, Keycloak, Airflow, Mongo — docker-compose 유지
+**배포 대상**: MCP 서버, 웹 채팅 백엔드(+정적 UI), **Airflow**(scheduler/webserver), **extract/dbt
+task Pod**
+**배포 대상 아님**: Postgres, Keycloak, Mongo — docker-compose 유지 (상태 저장 컴포넌트는
+StatefulSet/PVC까지 가면 그것만으로 POC 하나 분량)
 
-이유: "앱이 k8s에서 뜨고 서로 통신하며 시크릿/네트워크 정책이 동작하는가"를 검증하는 게 목적이고,
-상태 저장 컴포넌트(StatefulSet/PVC)까지 k8s로 옮기면 그것만으로 POC 하나 분량이 된다.
+Airflow를 k8s에 넣는 이유는 `KubernetesPodOperator`(6-2) 때문이다. Airflow가 클러스터 안에 있어야
+in-cluster 인증으로 Pod을 생성할 수 있다.
 
-**k8s 런타임**: Docker Desktop 내장 Kubernetes를 기준으로 한다(개발 머신에 Docker Desktop이
-이미 있으므로 추가 설치 불필요).
+### 6-1. 검증된 실행 환경 (2026-08-05 실측)
 
-**k8s Pod → 호스트의 docker-compose 서비스 접근**: `host.docker.internal`을 쓴다. Docker
-Desktop k8s에서 이 DNS 이름이 호스트를 가리키므로, Pod의 환경변수를
-`POSTGRES_HOST=host.docker.internal`, `KEYCLOAK_BASE_URL=http://host.docker.internal:8085`로
-주입한다. kind/minikube를 쓸 경우 이 값만 바꾸면 되도록 ConfigMap으로 분리하고, README에
-대안(`kind`는 `host.docker.internal` 미지원 → `extraPortMappings` 또는 호스트 IP 직접 지정)을
-명시한다.
+설계에 넣기 전에 **모든 전제조건을 실제로 실행해서 확인**했다. 아래는 추정이 아니라 실측 결과다.
+
+| 항목 | 결과 |
+|---|---|
+| minikube (docker driver, k8s v1.35.1) | ✅ 기동 |
+| `minikube docker-env`로 로컬 이미지 빌드 → `imagePullPolicy: Never`로 Pod 실행 | ✅ 동작 (`pymongo 4.8.0` 출력 확인) |
+| Pod → 호스트 docker-compose 서비스 (`host.minikube.internal:55434`) | ✅ 접속 |
+| **기본 CNI에서 NetworkPolicy** | ❌ **강제되지 않음** |
+| **Calico CNI에서 NetworkPolicy** | ✅ 강제됨 |
+
+**기본 CNI의 NetworkPolicy 미적용은 이 설계를 바꾼 발견이다.** deny-all 정책을 적용한 상태에서도
+접속이 그대로 성공했다(`10.244.0.5:80 open`). 즉 매니페스트는 API 서버가 받아들이지만 아무 효과가
+없다. 이걸 모르고 진행했다면 "네트워크 격리했다"는 **거짓 보안 주장**을 문서에 남길 뻔했다.
+
+→ **클러스터는 반드시 `minikube start --cni=calico`로 생성한다.** Calico 적용 후 동일 실험 재현:
+
+| 조건 | 결과 |
+|---|---|
+| 정책 없음 (대조군) | `open` |
+| deny-all 적용 | `Connection timed out` |
+| `app=web-chat` 라벨만 허용 → 허용 라벨로 접속 | `open` |
+| `app=web-chat` 라벨만 허용 → 다른 라벨로 접속 | `Connection timed out` |
+
+마지막 두 줄이 5-3에서 쓸 실제 패턴이며, 실측으로 동작을 확인했다.
+
+### 6-2. KubernetesPodOperator로 전환
+
+2~5차 POC는 `BashOperator`로 `python -m extract...`를 실행했다. 6차에서는
+`KubernetesPodOperator`로 바꿔 **task마다 독립 컨테이너 이미지**를 쓴다.
+
+**이걸 하는 실질적 이유**는 5차 POC에서 실제로 겪은 문제다. Airflow 이미지 하나에 dbt를 함께
+설치했더니 `protobuf<6`(Airflow의 google-cloud 계열) vs `protobuf>=6`(dbt-core)가 충돌해 DAG
+파싱 자체가 실패했고, Cosmos의 격리 venv로 **우회**했었다. KubernetesPodOperator는 이 문제를
+우회가 아니라 **구조적으로 제거**한다 — 서로 다른 이미지는 애초에 같은 파이썬 환경을 공유하지
+않는다.
+
+| | BashOperator (2~5차) | KubernetesPodOperator (6차) |
+|---|---|---|
+| 의존성 | 이미지 하나에 전부 → 충돌 가능 | task별 이미지 → 충돌 불가능 |
+| 리소스 제한 | 없음 | Pod마다 `resources.limits` |
+| 격리 | 같은 worker의 자원 공유 | 완전 격리 |
+
+**이미지 구성**: `06-poc-extract`(pymongo+sqlalchemy), `06-poc-dbt`(dbt-postgres) 2개로 나눈다.
+`minikube docker-env`로 빌드하고 `imagePullPolicy: Never`를 쓴다(레지스트리 불필요 — 6-1에서 검증).
+
+**시크릿 주입**: Mongo URI, Postgres DSN은 k8s Secret으로 만들어 `env_from`으로 Pod에 주입한다
+(`.env` 평문 파일을 컨테이너에 마운트하지 않는다).
+
+### 6-3. k8s Pod → 호스트 서비스 접근
+
+Postgres/Keycloak/Mongo는 호스트의 docker-compose에 있으므로, Pod에서
+`host.minikube.internal`(6-1에서 접속 확인)로 접근한다. 이 값은 ConfigMap으로 분리해 다른 k8s
+런타임을 쓸 때 한 곳만 고치면 되게 한다.
 
 ---
 
@@ -314,7 +373,12 @@ Desktop k8s에서 이 DNS 이름이 호스트를 가리키므로, Pod의 환경�
 - **스키마 가이드 최신성**: 가이드가 언급한 모든 테이블/컬럼이 실제 DB에 존재하는지
 - **`aud` 검증**: 다른 클라이언트용 토큰으로 MCP 호출 시 거부되는지
 - **role 권한**: `mart-viewer`가 `fact_purchase` 조회 시 거부되는지 (3차 POC에서 검증한 것 재확인)
-- **k8s**: 두 Pod가 뜨고, 웹채팅→MCP 통신이 되며, 외부에서 MCP 직접 접근은 안 되는지
+- **k8s 통신**: 웹채팅 Pod → MCP Pod 호출이 되는지
+- **NetworkPolicy 실효성**: 허용 라벨이 아닌 Pod에서 MCP 접근 시 **실제로 차단되는지**.
+  단순히 매니페스트가 `apply` 되는 것만 확인하면 안 된다 — 기본 CNI에서는 apply가 성공해도
+  차단이 안 되기 때문이다(6-1). 반드시 "허용 Pod은 통하고 미허용 Pod은 막힌다"는 A/B로 검증한다.
+- **KubernetesPodOperator**: extract/dbt task가 각각 별도 Pod으로 뜨고 로그가 Airflow에
+  수집되는지
 
 ---
 
@@ -323,20 +387,23 @@ Desktop k8s에서 이 DNS 이름이 호스트를 가리키므로, Pod의 환경�
 `06-poc/`는 기존 POC들을 **복사해서 통합**한다(런타임 의존 아님). 06이 독립적으로 완결되며,
 기존 POC 디렉터리는 각 단계의 기록으로 그대로 보존한다.
 
-| 출처 | 가져오는 것 |
-|---|---|
-| 02-airflow-poc | Airflow docker-compose, DAG 구조, extract 패턴 |
-| 03-mcp-poc | MCP 서버(TS), Keycloak realm, role별 Postgres 권한, 감사 로그 |
-| 04-web-chat-poc | 웹 채팅 백엔드, TokenHub 클라이언트, MCP 브릿지, PKCE 로그인 |
-| 05-dbt-poc | dbt 프로젝트 구조, Cosmos 통합, incremental 패턴(lookback 포함) |
+| 출처 | 가져오는 것 | 이번에 바뀌는 것 |
+|---|---|---|
+| 02-airflow-poc | DAG 구조, extract 패턴 | BashOperator → KubernetesPodOperator, Airflow가 k8s로 |
+| 03-mcp-poc | MCP 서버(TS), Keycloak realm, role별 Postgres 권한, 감사 로그 | `aud` 검증 추가, 토큰 5분, `get_schema_guide` 도구 추가 |
+| 04-web-chat-poc | 웹 채팅 백엔드, TokenHub 클라이언트, MCP 브릿지, PKCE 로그인 | k8s 배포, MCP 호출이 TLS+NetworkPolicy 경유 |
+| 05-dbt-poc | dbt 프로젝트 구조, Cosmos 통합, incremental lookback | mock → 실데이터, 개명/dedup 추가, Cosmos가 KUBERNETES 모드 |
 
 ---
 
 ## 10. 알려진 스코프 한계
 
 - 토큰 즉시 폐기 불가 (5분 수명으로 완화, 5-2 참고)
-- Postgres/Keycloak/Airflow는 k8s 미배포
+- Postgres/Keycloak/Mongo는 k8s 미배포 (docker-compose 유지)
 - mTLS 아님 — 자체 서명 TLS + NetworkPolicy 조합
+- **NetworkPolicy는 Calico CNI 전제** — 기본 CNI로 클러스터를 만들면 이 통제가 조용히 사라진다(6-1)
 - `dim_product` 없음 (의도적, 1-3 참고). 향후 `products`와 매칭되는 결제가 dev에 생기면 재검토
 - 스키마 가이드는 사람이 작성 — 자동 생성이 아니라 최신성 테스트로만 보호
 - dev 데이터 20건 규모라 성능 특성은 검증 불가
+- 이미지를 `minikube docker-env`로 빌드하므로 레지스트리를 쓰지 않는다 — 실제 운영에서는
+  레지스트리 push/pull과 이미지 태그 전략이 추가로 필요하다
