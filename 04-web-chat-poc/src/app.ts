@@ -4,8 +4,9 @@ import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { loadConfig } from "./config.js";
-import { buildLoginRedirect, exchangeCode } from "./oidc.js";
-import { createSession, SESSION_COOKIE_NAME } from "./session.js";
+import { buildLoginRedirect, exchangeCode, refreshTokens } from "./oidc.js";
+import { createSession, getSession, updateSession, SESSION_COOKIE_NAME } from "./session.js";
+import { handleChat } from "./chatHandler.js";
 
 config({ path: path.resolve(process.cwd(), ".env") });
 
@@ -52,6 +53,42 @@ app.get("/callback", async (c) => {
     return c.redirect("/");
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : "login failed" }, 400);
+  }
+});
+
+app.post("/api/chat", async (c) => {
+  const sessionId = getCookie(c, SESSION_COOKIE_NAME);
+  if (!sessionId) {
+    return c.json({ error: "not authenticated" }, 401);
+  }
+  let session = getSession(sessionId);
+  if (!session) {
+    return c.json({ error: "session expired" }, 401);
+  }
+
+  if (Date.now() >= session.accessTokenExpiresAt) {
+    try {
+      const refreshed = await refreshTokens(cfg, session.refreshToken);
+      updateSession(sessionId, {
+        accessToken: refreshed.accessToken,
+        refreshToken: refreshed.refreshToken,
+        accessTokenExpiresAt: refreshed.expiresAt,
+      });
+      session = getSession(sessionId)!;
+    } catch {
+      return c.json({ error: "session expired" }, 401);
+    }
+  }
+
+  const body = await c.req.json<{ message: string }>();
+  try {
+    const answer = await handleChat(cfg, session, sessionId, body.message);
+    return c.json({ answer });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : "chat failed" },
+      502
+    );
   }
 });
 

@@ -1,0 +1,50 @@
+import type { AppConfig } from "./config.js";
+import type { StoredSession } from "./session.js";
+import { chatCompletion, type ChatMessage } from "./tokenhub.js";
+import { getToolsSchema, callMcpTool } from "./mcpBridge.js";
+
+const SYSTEM_PROMPT =
+  "당신은 mart 데이터 조회를 돕는 어시스턴트입니다. 필요하면 query_mart/list_mart_tables 도구를 " +
+  "사용해 사용자의 질문에 답하세요. 도구 호출 결과에 권한 오류가 있으면 그 사실을 사용자에게 " +
+  "있는 그대로 설명하세요.";
+
+const MAX_TOOL_ROUNDS = 3;
+
+export async function handleChat(
+  cfg: AppConfig,
+  session: StoredSession,
+  _sessionId: string,
+  userMessage: string
+): Promise<string> {
+  const tools = await getToolsSchema(cfg, session.accessToken);
+  const messages: ChatMessage[] = [
+    { role: "system", content: SYSTEM_PROMPT },
+    { role: "user", content: userMessage },
+  ];
+
+  for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    const assistantMessage = await chatCompletion(cfg, messages, tools);
+    messages.push(assistantMessage);
+
+    if (!assistantMessage.tool_calls || assistantMessage.tool_calls.length === 0) {
+      return assistantMessage.content;
+    }
+
+    for (const toolCall of assistantMessage.tool_calls) {
+      const args = JSON.parse(toolCall.function.arguments) as Record<string, unknown>;
+      const result = await callMcpTool(
+        cfg,
+        toolCall.function.name,
+        args,
+        session.accessToken
+      );
+      messages.push({
+        role: "tool",
+        tool_call_id: toolCall.id,
+        content: result.text,
+      });
+    }
+  }
+
+  throw new Error("exceeded max tool-call rounds without a final answer");
+}
