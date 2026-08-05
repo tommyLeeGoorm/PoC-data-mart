@@ -3,6 +3,13 @@
 `02-airflow-poc`의 raw SQL transform 레이어(`transform/001_fact_purchase.sql` 등)를 **dbt
 모델**로 옮기고, **Astronomer Cosmos**로 dbt 프로젝트를 Airflow DAG에 통합하는 POC.
 
+![poc_dbt_pipeline DAG 실행 성공 화면](docs/screenshots/airflow-dag-success.png)
+
+*실제 스케줄러(`airflow dags trigger`)로 `poc_dbt_pipeline`을 돌려서 11개 task 전부 성공한
+화면. `dbt_transform` 그룹 안에 `stg_pay_logs`/`stg_products`/`fact_purchase`/`dim_product`가
+개별 task로 펼쳐진 게 보인다 — 5-4~5-8에서 고친 버그 5개(YAML 파싱 오류, protobuf 충돌, venv
+경합, Dataset 등록 경합 등)를 전부 해결한 뒤의 결과.*
+
 > 코드를 몰라도 이해할 수 있도록 아래 "dbt가 뭔지" 섹션부터 순서대로 읽으면 됩니다.
 
 ## 0. dbt가 뭔지 (배경 지식)
@@ -301,6 +308,49 @@ POC 성격상 의도적으로 그렇게 둔 것으로 보이며(매번 깨끗한
 고치지 않았다 — 대신 "컨테이너를 내렸다 올리면 `make seed`부터 다시 해야 한다"는 걸
 알려주는 목적으로 여기 남긴다.
 
+### 5-7. venv를 여러 task가 공유하게 했더니 병렬 실행 중 pip가 깨짐 (수정함)
+
+5-5에서 `ExecutionMode.VIRTUALENV`를 도입하며 처음엔 `virtualenv_dir=Path("/tmp/dbt_venv")`로
+모든 task가 같은 가상환경을 재사용(캐싱)하게 했다 — 매번 `dbt-postgres`를 새로 설치하면
+느리니까. 그런데 `stg_pay_logs`와 `stg_products`는 서로 의존관계가 없어서 **실제로 동시에
+실행**되고, 이 둘이 같은 venv에 동시에 `pip install`을 시도하면서 서로 파일을 덮어써 pip
+자체가 망가졌다:
+
+```
+subprocess.CalledProcessError: Command '['/tmp/dbt_venv/bin/pip', 'install', 'dbt-postgres==1.11.0']'
+returned non-zero exit status 1.
+ModuleNotFoundError: No module named 'pip._internal.models.installation_report'
+```
+
+Cosmos에 잠금장치(lock)가 있긴 했지만 완전히 막아주지 못했다. `virtualenv_dir`을 아예 안
+지정하는 걸로 고쳤다 — 그러면 Cosmos가 task마다 독립된 임시 venv를 새로 만들어서 공유 자체가
+없어진다. 모델 4개짜리 이 POC에서는 매번 새로 설치해도 몇 초 차이라 속도보다 정확성을 택했다.
+
+### 5-8. Airflow 자체 메타데이터 DB에서도 병렬 실행 경합이 남 (수정함)
+
+5-7을 고친 뒤에도 실제 트리거(`airflow dags trigger`, 즉 사용자가 웹 UI에서 "재생" 버튼을
+누르는 것과 동일한 경로)로 돌리면 또 실패했다 — 이번엔 우리 mart DB가 아니라 **Airflow 자신의
+메타데이터 DB**에서:
+
+```
+psycopg2.errors.UniqueViolation: duplicate key value violates unique constraint "todr_pkey"
+DETAIL: Key (dataset_id, dag_id, task_id)=(1, poc_dbt_pipeline, dbt_transform.stg_products.run)
+already exists.
+```
+
+원인: Cosmos는 기본적으로 dbt 모델 하나하나를 Airflow의 "Dataset"(다른 DAG가 "이 테이블이
+바뀌면 알려줘"라고 구독할 수 있는 기능)으로 자동 등록한다. 그런데 이 안전한 등록 방식은
+Airflow 2.10 이상에서만 쓸 수 있고, 우리가 쓰는 Airflow 2.9.3에서는 Cosmos 자체 코드가
+"이 버전에서는 알려진 한계가 있다"고 명시한 예전 방식(`register_dataset()`, Cosmos 이슈
+#522)으로 대체된다. 이 예전 방식이 병렬 실행 중 같은 행을 두 task가 동시에 쓰려다 충돌한 것
+— 실제 스케줄러로 트리거했을 때만 재현되고, `airflow dags test`(단순화된 테스트 실행기)로는
+안 재현돼서 처음엔 원인 찾기 헷갈렸다.
+
+이 POC엔 dbt 모델 변경을 구독하는 다른 DAG가 없어서, `RenderConfig(emit_datasets=False)`로
+이 Dataset 자동 등록 기능 자체를 껐다. 수정 후 실제 스케줄러 트리거로 재현해서 11개 task
+전부 성공(`stg_pay_logs.run`/`stg_products.run`이 정확히 같은 시각에 병렬로 실행되는 것도
+확인)하는 것까지 검증했다.
+
 ## 6. 실제 검증 결과 (2026-08-05, 로컬 재현)
 
 ```
@@ -322,7 +372,7 @@ $ make test
 dbt의 기본 스키마 네이밍(`dbt_staging` 등)이 아니라 정확히 `staging` 스키마에 뷰로 생성되는
 것도 확인 — `macros/generate_schema_name.sql`의 오버라이드가 실제로 동작한다는 뜻.
 
-**Airflow + Cosmos 경로도 별도로 전체 재현함** (5-4, 5-5의 수정 이후):
+**Airflow + Cosmos 경로도 실제 스케줄러로 최종 재현함** (5-4~5-8의 수정 전부 반영 후):
 
 ```
 $ docker exec ...-airflow-init-1 (admin 계정 생성 로그)
@@ -341,9 +391,12 @@ $ airflow tasks list poc_dbt_pipeline --tree
                     ...
     (dim_product, stg_products 동일 패턴)
 
-$ airflow dags test poc_dbt_pipeline 2026-08-05
-...
-DagRun Finished: dag_id=poc_dbt_pipeline, ... state=success
+# airflow dags test(단순화된 테스트 실행기)가 아니라, 웹 UI에서 트리거하는 것과 동일한
+# 실제 스케줄러 경로(airflow dags trigger)로 검증 — 5-8의 경합은 airflow dags test로는
+# 재현이 안 됐어서 실제 경로 검증이 꼭 필요했다.
+$ airflow dags trigger poc_dbt_pipeline
+$ airflow tasks states-for-dag-run poc_dbt_pipeline 2026-08-05T06:26:29+00:00
+... (11개 task 전부 success, stg_pay_logs.run/stg_products.run이 정확히 같은 시각에 병렬 실행)
 
 $ psql -c "SELECT count(*) FROM mart.fact_purchase" -c "SELECT count(*) FROM mart.dim_product"
  fact_purchase | dim_product
@@ -360,3 +413,8 @@ $ psql -c "SELECT count(*) FROM mart.fact_purchase" -c "SELECT count(*) FROM mar
   `make dbt-run`을 안 하면 Airflow 화면에 옛날 모델 구조가 그대로 남는다(자동 동기화 안 됨)
 - Postgres/Mongo에 영속 볼륨이 없어서 `docker compose down`만 해도 데이터가 전부 사라진다(5-6)
   — 매번 `make seed`부터 다시 해야 함
+- `airflow dags test`는 실제 스케줄러 경로와 스케줄링 방식이 달라서, 병렬 task 경합 같은 문제를
+  못 잡아낼 수 있다(5-8에서 실제로 그랬음) — 병렬성이 얽힌 문제를 검증할 땐 `airflow dags
+  trigger` + `airflow tasks states-for-dag-run`으로 실제 스케줄러 경로를 써야 신뢰할 수 있다
+- Dataset 자동 등록(lineage 추적)을 꺼놨다(5-8) — 이 dbt 모델 변경을 구독하는 다른 DAG를 만들
+  계획이 있다면, Airflow를 2.10 이상으로 올리고 다시 켜는 걸 고려해야 함

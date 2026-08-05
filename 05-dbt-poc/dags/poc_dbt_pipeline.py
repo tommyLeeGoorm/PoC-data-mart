@@ -3,7 +3,7 @@ from pathlib import Path
 
 from airflow import DAG
 from airflow.operators.bash import BashOperator
-from cosmos import DbtTaskGroup, ExecutionConfig, ExecutionMode, ProfileConfig, ProjectConfig
+from cosmos import DbtTaskGroup, ExecutionConfig, ExecutionMode, ProfileConfig, ProjectConfig, RenderConfig
 
 DBT_PROJECT_PATH = Path("/opt/airflow/dbt")
 
@@ -39,10 +39,28 @@ profile_config = ProfileConfig(
     profiles_yml_filepath=DBT_PROJECT_PATH / "profiles.yml",
 )
 
+# virtualenv_dir을 고정 경로로 지정해서 여러 task가 venv를 재사용(캐싱)하게 했더니, 서로
+# 의존관계 없는 stg_pay_logs/stg_products가 병렬로 돌면서 같은 venv에 동시에 pip install을
+# 시도해 pip 자체가 깨졌다("ModuleNotFoundError: No module named
+# 'pip._internal.models.installation_report'" — 실제 트리거로 재현 확인). Cosmos의 잠금장치가
+# 이걸 완전히 막아주지 못했다. virtualenv_dir을 지정하지 않으면 Cosmos가 task마다 독립된
+# 임시 venv를 만들어서 이 경합 자체가 없어진다 — 매번 pip install을 새로 하니 느려지지만
+# (모델 4개 규모에서는 몇 초 차이), 이 POC은 속도보다 정확성을 택한다.
 execution_config = ExecutionConfig(
     execution_mode=ExecutionMode.VIRTUALENV,
-    virtualenv_dir=Path("/tmp/dbt_venv"),
 )
+
+# Cosmos normally auto-registers each model as an Airflow Dataset (so other DAGs could depend on
+# "this table changed"). For Airflow <2.10 (we're on 2.9.3), Cosmos's own code says this has to
+# fall back to a legacy path that writes directly to Airflow's metadata DB per task
+# (cosmos/operators/local.py's register_dataset(), citing astronomer-cosmos issue #522) instead of
+# the safer DatasetAlias mechanism 2.10+ gets. That legacy path isn't safe under real parallel
+# execution: stg_pay_logs and stg_products run at the same time and both hit
+# `psycopg2.errors.UniqueViolation: duplicate key value violates unique constraint "todr_pkey"`
+# writing to the same dataset-reference row — reproduced live via a real DAG trigger (not just
+# `airflow dags test`, which is single-threaded enough to not hit this). This POC has no other DAG
+# depending on these datasets anyway, so emit_datasets=False just turns the feature off entirely.
+render_config = RenderConfig(emit_datasets=False)
 
 with DAG(
     dag_id="poc_dbt_pipeline",
@@ -77,6 +95,7 @@ with DAG(
         project_config=project_config,
         profile_config=profile_config,
         execution_config=execution_config,
+        render_config=render_config,
         operator_args={"py_requirements": ["dbt-postgres==1.11.0"]},
     )
 
