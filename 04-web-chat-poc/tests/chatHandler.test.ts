@@ -99,4 +99,28 @@ describe("handleChat", () => {
     const toolMessage = secondCallMessages.find((m) => m.role === "tool");
     expect(toolMessage?.content).toContain("permission denied");
   });
+
+  it("handles malformed tool-call arguments from TokenHub without throwing a raw SyntaxError", async () => {
+    vi.mocked(chatCompletion)
+      .mockResolvedValueOnce({
+        role: "assistant",
+        content: "",
+        tool_calls: [
+          {
+            id: "call_1",
+            type: "function",
+            function: { name: "query_mart", arguments: "{not valid json" },
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ role: "assistant", content: "요청을 이해하지 못했어요." });
+
+    const answer = await handleChat(cfg, session, "session-1", "이상한 요청");
+
+    expect(answer).toBe("요청을 이해하지 못했어요.");
+    expect(callMcpTool).not.toHaveBeenCalled();
+    const secondCallMessages = vi.mocked(chatCompletion).mock.calls[1][1];
+    const toolMessage = secondCallMessages.find((m) => m.role === "tool");
+    expect(toolMessage?.content).toContain("malformed tool call arguments");
+  });
 });

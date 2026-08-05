@@ -31,7 +31,18 @@ export async function handleChat(
     }
 
     for (const toolCall of assistantMessage.tool_calls) {
-      const args = JSON.parse(toolCall.function.arguments) as Record<string, unknown>;
+      let args: Record<string, unknown>;
+      try {
+        args = JSON.parse(toolCall.function.arguments) as Record<string, unknown>;
+      } catch {
+        messages.push({
+          role: "tool",
+          tool_call_id: toolCall.id,
+          content: "error: received malformed tool call arguments (invalid JSON)",
+        });
+        continue;
+      }
+
       const result = await callMcpTool(
         cfg,
         toolCall.function.name,

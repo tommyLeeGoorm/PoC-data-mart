@@ -74,13 +74,21 @@ app.post("/api/chat", async (c) => {
         refreshToken: refreshed.refreshToken,
         accessTokenExpiresAt: refreshed.expiresAt,
       });
-      session = getSession(sessionId)!;
+      const refreshedSession = getSession(sessionId);
+      if (!refreshedSession) {
+        return c.json({ error: "session expired" }, 401);
+      }
+      session = refreshedSession;
     } catch {
       return c.json({ error: "session expired" }, 401);
     }
   }
 
   const body = await c.req.json<{ message: string }>();
+  if (typeof body.message !== "string" || body.message.trim().length === 0) {
+    return c.json({ error: "message is required" }, 400);
+  }
+
   try {
     const answer = await handleChat(cfg, session, sessionId, body.message);
     return c.json({ answer });
