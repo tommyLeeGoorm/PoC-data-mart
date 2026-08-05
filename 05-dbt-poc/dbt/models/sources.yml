@@ -1,3 +1,9 @@
+# "source"란: dbt가 만든 게 아니라 dbt 밖에서(여기선 Python extract 스크립트가) 이미 만들어둔
+# 테이블을 dbt한테 "이것도 네 의존관계 그래프의 시작점으로 써도 돼"라고 알려주는 선언이다.
+# staging/stg_pay_logs.sql 안의 {{ source('staging', 'raw_pay_logs') }}가 바로 이 파일에
+# 등록된 이름을 가리킨다 — 테이블명을 직접 안 적고 이렇게 참조하면, 나중에 실제 테이블 위치가
+# 바뀌어도(스키마명 변경 등) 이 파일 한 곳만 고치면 되고, dbt가 "raw_pay_logs가 언제 마지막으로
+# 갱신됐는지"(freshness) 같은 것도 추적해줄 수 있다.
 version: 2
 
 sources:

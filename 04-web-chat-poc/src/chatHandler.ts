@@ -5,8 +5,10 @@ import { getToolsSchema, callMcpTool } from "./mcpBridge.js";
 
 const SYSTEM_PROMPT =
   "당신은 mart 데이터 조회를 돕는 어시스턴트입니다. 필요하면 query_mart/list_mart_tables 도구를 " +
-  "사용해 사용자의 질문에 답하세요. 도구 호출 결과에 권한 오류가 있으면 그 사실을 사용자에게 " +
-  "있는 그대로 설명하세요.";
+  "사용해 사용자의 질문에 답하세요. 모든 테이블은 mart 스키마에 있으므로 SQL을 작성할 때 반드시 " +
+  "mart.fact_purchase, mart.dim_product 처럼 'mart.' 접두사를 붙여서 스키마를 명시하세요 " +
+  "(접두사 없이 테이블명만 쓰면 relation does not exist 오류가 납니다). " +
+  "도구 호출 결과에 권한 오류가 있으면 그 사실을 사용자에게 있는 그대로 설명하세요.";
 
 const MAX_TOOL_ROUNDS = 3;
 

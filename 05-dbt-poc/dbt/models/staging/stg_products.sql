@@ -1,5 +1,6 @@
 -- Staging view: cleans raw products data.
 -- Normalises currency to lowercase, filters rows missing required fields.
+-- (stg_pay_logs.sql과 똑같은 패턴: 파일명이 곧 모델명, source()로 원본 참조)
 SELECT
     id,
     product_code,

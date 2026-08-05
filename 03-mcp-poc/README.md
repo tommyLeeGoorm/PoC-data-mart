@@ -91,6 +91,8 @@ curl -s -X POST http://localhost:8090/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"query_mart","arguments":{"sql":"SELECT * FROM mart.fact_purchase"}}}'
 ```
 
+![alt text](image.png)
+
 ## 1차/2차 POC와의 관계
 
 - 2차 POC(`../02-airflow-poc/`)의 mart 스키마 **정의**를 재현하되, 데이터베이스는 공유하지 않는다

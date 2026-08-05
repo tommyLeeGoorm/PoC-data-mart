@@ -1,12 +1,21 @@
+# dbt_project.yml의 `profile: "goorm_mart"`가 여기서 같은 이름("goorm_mart")을 찾아 연결한다.
+# 즉 dbt_project.yml = "무엇을 만들지", profiles.yml = "어느 DB에 접속해서 만들지" — 이렇게
+# 분리해두면, 코드는 안 건드리고 이 파일(또는 환경변수)만 바꿔서 로컬/Docker/운영 DB를 오갈 수 있다.
 goorm_mart:
-  target: dev
+  target: dev   # dev/prod처럼 환경을 여러 개 둘 수 있는데, 이 POC은 dev 하나만 씀
   outputs:
     dev:
       type: postgres
+      # env_var('DBT_HOST', 'postgres')의 뜻: 환경변수 DBT_HOST가 있으면 그 값을, 없으면
+      # 기본값 'postgres'(Docker 안에서 쓰는 서비스명)를 쓴다. 로컬(호스트)에서 돌릴 땐
+      # .env가 DBT_HOST=localhost로 덮어써서 Docker 밖에서도 접속되게 한다.
       host: "{{ env_var('DBT_HOST', 'postgres') }}"
       port: "{{ env_var('DBT_PORT', '5432') | int }}"
       user: "{{ env_var('DBT_USER', 'poc') }}"
       password: "{{ env_var('DBT_PASS', 'poc') }}"
       dbname: "{{ env_var('DBT_DBNAME', 'poc_mart') }}"
+      # 이 schema는 "모델에 +schema를 따로 안 정했을 때"의 기본값일 뿐이고, 실제로는
+      # dbt_project.yml에서 staging/mart를 각각 명시했고 macros/generate_schema_name.sql이
+      # 그 값을 그대로 쓰게 오버라이드해서, 이 "dbt"라는 스키마 이름 자체는 실제로 안 쓰인다.
       schema: dbt
-      threads: 4
+      threads: 4   # 서로 의존관계 없는 모델을 동시에 최대 몇 개까지 병렬로 돌릴지
