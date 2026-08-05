@@ -92,6 +92,7 @@ describe("MCP client cleanup on connect failure", () => {
       tokenhubBaseUrl: "",
       tokenhubClientId: "",
       tokenhubModel: "claude-sonnet-5",
+      sessionCookieName: "session_id",
     };
 
     await expect(getToolsSchema(cfg, "expired-token")).rejects.toThrow(

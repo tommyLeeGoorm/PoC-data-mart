@@ -8,8 +8,6 @@ export interface StoredSession {
   accessTokenExpiresAt: number;
 }
 
-export const SESSION_COOKIE_NAME = process.env.SESSION_COOKIE_NAME ?? "session_id";
-
 const sessions = new Map<string, StoredSession>();
 
 export function createSession(data: StoredSession): string {

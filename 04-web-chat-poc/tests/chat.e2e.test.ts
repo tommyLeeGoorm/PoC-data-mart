@@ -17,8 +17,10 @@ vi.mock("../src/tokenhub.js", () => ({
 const { chatCompletion } = await import("../src/tokenhub.js");
 
 const { app } = await import("../src/app.js");
-const { createSession, SESSION_COOKIE_NAME } = await import("../src/session.js");
+const { createSession } = await import("../src/session.js");
 const { fetchToken } = await import("../../03-mcp-poc/src/auth.js");
+
+const SESSION_COOKIE_NAME = "session_id";
 
 describe("chat e2e (requires live 03-mcp-poc stack: postgres + keycloak + MCP server)", () => {
   // chatCompletion is a module-level mock shared across every test in this file (it's

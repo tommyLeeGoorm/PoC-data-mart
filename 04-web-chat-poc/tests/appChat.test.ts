@@ -4,7 +4,6 @@ vi.mock("../src/session.js", () => ({
   createSession: vi.fn(),
   getSession: vi.fn(),
   updateSession: vi.fn(),
-  SESSION_COOKIE_NAME: "session_id",
 }));
 vi.mock("../src/chatHandler.js", () => ({
   handleChat: vi.fn(),

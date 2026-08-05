@@ -12,6 +12,7 @@ const cfg: AppConfig = {
   tokenhubBaseUrl: "https://tokenhub.example.internal",
   tokenhubClientId: "test-client-id",
   tokenhubModel: "claude-sonnet-5",
+  sessionCookieName: "session_id",
 };
 
 describe("chatCompletion", () => {
@@ -63,7 +64,7 @@ describe("chatCompletion", () => {
     const messages: ChatMessage[] = [{ role: "user", content: "call a function" }];
     const tools = [
       {
-        type: "function",
+        type: "function" as const,
         function: {
           name: "test_function",
           description: "A test function",

@@ -6,7 +6,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { loadConfig } from "./config.js";
 import { buildLoginRedirect, exchangeCode, refreshTokens } from "./oidc.js";
-import { createSession, getSession, updateSession, deleteSession, SESSION_COOKIE_NAME } from "./session.js";
+import { createSession, getSession, updateSession, deleteSession } from "./session.js";
 import { handleChat } from "./chatHandler.js";
 
 config({ path: path.resolve(process.cwd(), ".env") });
@@ -15,6 +15,7 @@ const cfg = loadConfig();
 const app = new Hono();
 
 const PENDING_COOKIE_NAME = "oauth_pending";
+const SESSION_COOKIE_NAME = cfg.sessionCookieName;
 
 app.get("/login", async (c) => {
   const { url, codeVerifier, state } = await buildLoginRedirect(cfg);
@@ -85,7 +86,14 @@ app.post("/api/chat", async (c) => {
     }
   }
 
-  const body = await c.req.json<{ message: string }>();
+  let body: { message: string };
+  try {
+    body = await c.req.json<{ message: string }>();
+  } catch (err) {
+    console.error("Failed to parse request body:", err);
+    return c.json({ error: "malformed request" }, 400);
+  }
+
   if (typeof body.message !== "string" || body.message.trim().length === 0) {
     return c.json({ error: "message is required" }, 400);
   }
@@ -94,8 +102,9 @@ app.post("/api/chat", async (c) => {
     const answer = await handleChat(cfg, session, sessionId, body.message);
     return c.json({ answer });
   } catch (err) {
+    console.error("Chat error:", err);
     return c.json(
-      { error: err instanceof Error ? err.message : "chat failed" },
+      { error: "일시적인 오류가 발생했습니다. 잠시 후 다시 시도해주세요." },
       502
     );
   }
