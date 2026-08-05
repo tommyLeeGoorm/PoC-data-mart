@@ -103,6 +103,19 @@ export async function exchangeCode(
     throw new Error("token response missing refresh_token");
   }
 
+  // NOTE: the "safe to decode without verifying" reasoning above applies only
+  // to this extraction step, where we're the party that just received the
+  // token straight from Keycloak's token endpoint. It does NOT extend to
+  // accessToken once it leaves this function — any later consumer (e.g. the
+  // MCP server bridge in Task 5/6) that receives this raw accessToken from us
+  // is a separate resource server and must verify its signature/claims
+  // independently rather than trusting our decode.
+  // NOTE: email and realmRole are read from different tokens (email from the
+  // ID token via tokens.claims(), realmRole from the access token payload
+  // above) because Keycloak's current default mapper config only puts
+  // realm_access on the access token. If a future realm/mapper change ever
+  // drops `email` from the ID token, apply the same access-token-decode
+  // fallback used for realmRole to email too.
   return {
     accessToken: tokens.access_token,
     refreshToken: tokens.refresh_token,
