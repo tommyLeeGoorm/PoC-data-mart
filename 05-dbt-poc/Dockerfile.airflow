@@ -1,0 +1,28 @@
+FROM apache/airflow:2.9.3-python3.11
+
+USER airflow
+
+COPY --chown=airflow:root pyproject.toml /opt/airflow/pyproject.toml
+
+WORKDIR /opt/airflow
+
+# Install app dependencies declared in pyproject.toml (single source of truth).
+RUN pip install --no-cache-dir $(python -c \
+    "import tomllib; deps = tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']; print(' '.join(deps))")
+
+# dbt-postgres is deliberately NOT installed into this base image. This
+# image's own google-cloud-* provider ecosystem pins protobuf<6, while
+# dbt-core needs protobuf>=6 — no single protobuf version satisfies both
+# (confirmed by actually hitting a runtime "MessageToJson() got an
+# unexpected keyword argument" crash when both were installed together).
+# The DAG (dags/poc_dbt_pipeline.py) uses Cosmos's ExecutionMode.VIRTUALENV,
+# which installs dbt-postgres into its own isolated venv at task-run time —
+# see that file's comments for the manifest.json half of this fix (DAG-parse
+# time needs a separate workaround since it never runs inside that venv).
+RUN pip install --no-cache-dir "astronomer-cosmos>=1.5,<2.0"
+
+# Airflow 2.9.3 pins SQLAlchemy<2.0 internally.  Re-pin after the installs
+# above in case any transitive dep pulled in SQLAlchemy>=2.
+RUN pip install --no-cache-dir "sqlalchemy<2.0,>=1.4.36"
+
+ENV PYTHONPATH=/opt/airflow

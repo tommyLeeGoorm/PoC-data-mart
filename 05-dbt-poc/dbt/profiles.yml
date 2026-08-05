@@ -1,0 +1,12 @@
+goorm_mart:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('DBT_HOST', 'postgres') }}"
+      port: "{{ env_var('DBT_PORT', '5432') | int }}"
+      user: "{{ env_var('DBT_USER', 'poc') }}"
+      password: "{{ env_var('DBT_PASS', 'poc') }}"
+      dbname: "{{ env_var('DBT_DBNAME', 'poc_mart') }}"
+      schema: dbt
+      threads: 4

@@ -1,0 +1,30 @@
+version: 2
+
+sources:
+  - name: staging
+    schema: staging
+    description: "Raw data extracted from MongoDB by the extract scripts"
+    tables:
+      - name: raw_pay_logs
+        description: "Pay logs from MongoDB pay_logs collection"
+        columns:
+          - name: id
+            tests:
+              - unique
+              - not_null
+          - name: user_id
+            tests:
+              - not_null
+          - name: amount
+            tests:
+              - not_null
+      - name: raw_products
+        description: "Products from MongoDB products collection"
+        columns:
+          - name: id
+            tests:
+              - unique
+              - not_null
+          - name: product_code
+            tests:
+              - not_null

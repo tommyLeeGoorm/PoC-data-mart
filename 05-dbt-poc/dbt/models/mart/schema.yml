@@ -1,0 +1,27 @@
+version: 2
+
+models:
+  - name: fact_purchase
+    description: "Purchase fact table — incremental upsert from stg_pay_logs"
+    columns:
+      - name: id
+        tests:
+          - unique
+          - not_null
+      - name: user_id
+        tests:
+          - not_null
+      - name: amount
+        tests:
+          - not_null
+
+  - name: dim_product
+    description: "Product dimension table — full refresh from stg_products"
+    columns:
+      - name: id
+        tests:
+          - unique
+          - not_null
+      - name: product_code
+        tests:
+          - not_null

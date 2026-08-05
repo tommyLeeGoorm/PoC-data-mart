@@ -1,0 +1,27 @@
+version: 2
+
+models:
+  - name: stg_pay_logs
+    description: "Cleaned pay logs from staging.raw_pay_logs"
+    columns:
+      - name: id
+        tests:
+          - unique
+          - not_null
+      - name: user_id
+        tests:
+          - not_null
+      - name: amount
+        tests:
+          - not_null
+
+  - name: stg_products
+    description: "Cleaned products from staging.raw_products"
+    columns:
+      - name: id
+        tests:
+          - unique
+          - not_null
+      - name: product_code
+        tests:
+          - not_null
