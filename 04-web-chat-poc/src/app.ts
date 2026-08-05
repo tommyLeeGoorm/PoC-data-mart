@@ -2,10 +2,11 @@ import { config } from "dotenv";
 import path from "node:path";
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
+import { serveStatic } from "@hono/node-server/serve-static";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { loadConfig } from "./config.js";
 import { buildLoginRedirect, exchangeCode, refreshTokens } from "./oidc.js";
-import { createSession, getSession, updateSession, SESSION_COOKIE_NAME } from "./session.js";
+import { createSession, getSession, updateSession, deleteSession, SESSION_COOKIE_NAME } from "./session.js";
 import { handleChat } from "./chatHandler.js";
 
 config({ path: path.resolve(process.cwd(), ".env") });
@@ -99,6 +100,23 @@ app.post("/api/chat", async (c) => {
     );
   }
 });
+
+app.options("/api/chat", (c) => {
+  const sessionId = getCookie(c, SESSION_COOKIE_NAME);
+  const session = sessionId ? getSession(sessionId) : undefined;
+  return session ? c.body(null, 200) : c.body(null, 401);
+});
+
+app.get("/logout", (c) => {
+  const sessionId = getCookie(c, SESSION_COOKIE_NAME);
+  if (sessionId) {
+    deleteSession(sessionId);
+    deleteCookie(c, SESSION_COOKIE_NAME, { path: "/" });
+  }
+  return c.redirect("/");
+});
+
+app.use("/*", serveStatic({ root: "./public" }));
 
 const port = cfg.port;
 

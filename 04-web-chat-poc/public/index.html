@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>Mart 채팅</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 40px auto; }
+    #chat-log { border: 1px solid #ccc; padding: 12px; min-height: 300px; margin-bottom: 12px; }
+    .msg-user { color: #1a5fb4; margin: 8px 0; }
+    .msg-assistant { color: #26a269; margin: 8px 0; }
+    #chat-form { display: flex; gap: 8px; }
+    #chat-input { flex: 1; padding: 8px; }
+  </style>
+</head>
+<body>
+  <div id="login-view">
+    <p>로그인이 필요합니다.</p>
+    <a href="/login">로그인</a>
+  </div>
+  <div id="chat-view" style="display:none">
+    <p><a href="/logout">로그아웃</a></p>
+    <div id="chat-log"></div>
+    <form id="chat-form">
+      <input id="chat-input" type="text" placeholder="예: 이번 달 매출 몇 건이야?" autocomplete="off" />
+      <button type="submit">전송</button>
+    </form>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>
