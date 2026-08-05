@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { createSession, getSession, updateSession, deleteSession } from "../src/session.js";
+import { describe, expect, it, beforeEach } from "vitest";
+import { createSession, getSession, updateSession, deleteSession, _clearSessions } from "../src/session.js";
 
 const sampleSession = {
   email: "engineer1@example.com",
@@ -10,6 +10,10 @@ const sampleSession = {
 };
 
 describe("session store", () => {
+  beforeEach(() => {
+    _clearSessions();
+  });
+
   it("stores and retrieves a session by id", () => {
     const id = createSession(sampleSession);
     expect(getSession(id)).toEqual(sampleSession);

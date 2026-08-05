@@ -31,3 +31,8 @@ export function updateSession(sessionId: string, patch: Partial<StoredSession>):
 export function deleteSession(sessionId: string): void {
   sessions.delete(sessionId);
 }
+
+// Test-only export for clearing session store between tests
+export function _clearSessions(): void {
+  sessions.clear();
+}
