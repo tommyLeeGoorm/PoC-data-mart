@@ -33,8 +33,8 @@ async function withMcpClient<T>(
     requestInit: { headers: { Authorization: `Bearer ${accessToken}` } },
   });
   const client = new Client({ name: "web-chat-poc", version: "0.1.0" });
-  await client.connect(transport);
   try {
+    await client.connect(transport);
     return await fn(client);
   } finally {
     await client.close();
