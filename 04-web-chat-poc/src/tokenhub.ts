@@ -38,5 +38,10 @@ export async function chatCompletion(
   const data = (await response.json()) as {
     choices: Array<{ message: ChatMessage }>;
   };
+
+  if (!data.choices?.[0]?.message) {
+    throw new Error("Invalid TokenHub response: missing choices[0].message");
+  }
+
   return data.choices[0].message;
 }

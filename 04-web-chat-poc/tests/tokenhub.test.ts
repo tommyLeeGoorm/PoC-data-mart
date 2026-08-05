@@ -40,7 +40,55 @@ describe("chatCompletion", () => {
     const body = JSON.parse(capturedInit!.body as string);
     expect(body.model).toBe("claude-sonnet-5");
     expect(body.messages).toEqual(messages);
+    expect(body.tools).toBeUndefined();
+    expect(body.tool_choice).toBeUndefined();
     expect(result).toEqual({ role: "assistant", content: "hello" });
+  });
+
+  it("sends tools and tool_choice when tools array is non-empty", async () => {
+    let capturedInit: RequestInit | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        capturedInit = init;
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { role: "assistant", content: "processed" } }],
+          }),
+          { status: 200 }
+        );
+      })
+    );
+
+    const messages: ChatMessage[] = [{ role: "user", content: "call a function" }];
+    const tools = [
+      {
+        type: "function",
+        function: {
+          name: "test_function",
+          description: "A test function",
+          parameters: { type: "object", properties: {} },
+        },
+      },
+    ];
+    const result = await chatCompletion(cfg, messages, tools);
+
+    const body = JSON.parse(capturedInit!.body as string);
+    expect(body.tools).toEqual(tools);
+    expect(body.tool_choice).toBe("auto");
+    expect(result).toEqual({ role: "assistant", content: "processed" });
+  });
+
+  it("throws when TokenHub responds with empty choices array", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(JSON.stringify({ choices: [] }), { status: 200 })
+      )
+    );
+    await expect(chatCompletion(cfg, [{ role: "user", content: "hi" }], [])).rejects.toThrow(
+      /Invalid TokenHub response: missing choices\[0\]\.message/
+    );
   });
 
   it("throws with status text when TokenHub responds with an error", async () => {
