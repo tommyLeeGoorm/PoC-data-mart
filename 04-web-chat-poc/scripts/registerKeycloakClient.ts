@@ -42,7 +42,9 @@ export async function registerWebChatClient(
   );
 
   const lookupResponse = await fetch(
-    `${baseUrl}/admin/realms/${realm}/clients?clientId=web-chat`,
+    `${baseUrl}/admin/realms/${realm}/clients?clientId=${encodeURIComponent(
+      clientRepresentation.clientId
+    )}`,
     { headers: { Authorization: `Bearer ${adminToken}` } }
   );
   if (!lookupResponse.ok) {
@@ -81,13 +83,31 @@ export async function registerWebChatClient(
   }
 }
 
+function requireEnv(names: string[]): Record<string, string> {
+  const missing = names.filter((name) => !process.env[name]);
+  if (missing.length > 0) {
+    throw new Error(
+      `missing required environment variable(s): ${missing.join(", ")}`
+    );
+  }
+  return Object.fromEntries(
+    names.map((name) => [name, process.env[name] as string])
+  );
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   config({ path: path.resolve(process.cwd(), ".env") });
+  const env = requireEnv([
+    "KEYCLOAK_BASE_URL",
+    "KEYCLOAK_REALM",
+    "KEYCLOAK_ADMIN_USER",
+    "KEYCLOAK_ADMIN_PASSWORD",
+  ]);
   registerWebChatClient(
-    process.env.KEYCLOAK_BASE_URL!,
-    process.env.KEYCLOAK_REALM!,
-    process.env.KEYCLOAK_ADMIN_USER!,
-    process.env.KEYCLOAK_ADMIN_PASSWORD!
+    env.KEYCLOAK_BASE_URL,
+    env.KEYCLOAK_REALM,
+    env.KEYCLOAK_ADMIN_USER,
+    env.KEYCLOAK_ADMIN_PASSWORD
   )
     .then(() => console.error("[setup] web-chat client registered"))
     .catch((err) => {
