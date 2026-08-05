@@ -1,0 +1,15 @@
+{
+  "clientId": "web-chat",
+  "enabled": true,
+  "publicClient": true,
+  "protocol": "openid-connect",
+  "standardFlowEnabled": true,
+  "directAccessGrantsEnabled": false,
+  "implicitFlowEnabled": false,
+  "serviceAccountsEnabled": false,
+  "redirectUris": ["http://localhost:3000/callback"],
+  "webOrigins": ["http://localhost:3000"],
+  "attributes": {
+    "pkce.code.challenge.method": "S256"
+  }
+}
