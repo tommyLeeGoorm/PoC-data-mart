@@ -300,6 +300,120 @@ KubernetesPodOperator에서는 dbt 모델 하나가 Pod 하나다(6-3). 모델�
 대가: 테스트 실패 시 "어느 모델의 어떤 테스트가 깨졌는지"가 그래프에 안 보이고 로그를 봐야 한다.
 모델 실패 지점 가시성(자주 필요)은 지키고, 테스트 실패 지점 가시성(드물게 필요)을 양보하는 선택이다.
 
+### 3-4. Airflow 공용 라이브러리 (`custom_package`)
+
+사내 데이터 엔지니어링 레포(`goorm-data-engineering-main`)의 구조를 참고한다. 그쪽은 **DAG 파일
+160개가 각각 8줄**이고 로직은 전부 `custom_package/`에 있다.
+
+```python
+# custom_dags/dag-mongo-goorm_ide-exam_logs.py — 실제 사내 레포 파일 전문
+from custom_package.etl_mongo import create_dag_etl_mongo
+
+create_dag_etl_mongo(
+    source="mongo", database="goorm_ide", collection="exam_logs",
+    redshift_table_name="goorm_ide.exam_logs", dag_owner="miller.yoon",
+)
+```
+
+같은 구조를 우리 스택(KubernetesPodOperator + Postgres)에 맞춰 옮긴다.
+
+```
+airflow/dags/
+├── custom_package/
+│   ├── etl_mongo.py          extract DAG 팩토리
+│   ├── slack_alarm.py        실패 알림
+│   └── custom_function.py    공용 유틸 (backfill 날짜 파싱 등)
+└── custom_dags/
+    ├── dag-mongo-goorm_pay-pay_logs.py     ← 각 8줄
+    ├── dag-mongo-goorm_pay-products.py
+    ├── dag-mongo-goorm_ide-users.py
+    ├── dag-mongo-goorm_ide-lectures.py
+    └── dag-dbt-transform.py                 dbt 변환 (Dataset으로 트리거)
+```
+
+**가져오지 않는 것**: EMR 앱 생성/삭제, S3 temp table → Redshift COPY. 그쪽 인프라(EMR
+Serverless + Redshift) 전용이라 우리에게 해당 없다.
+
+#### 3-4-1. 컬렉션당 DAG 1개 + Dataset으로 dbt 트리거
+
+사내 레포처럼 **컬렉션마다 독립 DAG**을 만든다. 컬렉션별로 따로 재시도하거나 특정 컬렉션만
+backfill하는 것이 실제로 필요한 기능이기 때문이다.
+
+우리는 사내 레포와 달리 dbt 모델이 **4개 staging 테이블을 모두** 소비하므로, dbt DAG은 4개
+extract가 전부 끝난 뒤에 돌아야 한다. Airflow Dataset으로 연결한다:
+
+```python
+# 각 extract DAG의 마지막 task
+outlets=[Dataset("postgres://staging/raw_pay_logs")]
+
+# dbt DAG
+schedule=[Dataset("postgres://staging/raw_pay_logs"),
+          Dataset("postgres://staging/raw_products"),
+          Dataset("postgres://staging/raw_users"),
+          Dataset("postgres://staging/raw_lectures")]
+```
+
+**Airflow 2.10 이상을 쓴다.** 5차 POC에서 Airflow 2.9의 Dataset 등록 경로가 병렬 실행 중
+`todr_pkey` 중복키 경합을 일으켜 Cosmos의 Dataset 방출을 꺼야 했다. 그 문제는 2.10의
+`DatasetAlias`에서 해결됐으므로, 이번엔 버전을 올려 Dataset을 정상적으로 쓴다.
+
+#### 3-4-2. `Param`으로 런타임 제어 (환경변수 탈피)
+
+2~5차 POC는 `ETL_MODE`를 **환경변수**로 박아서 모드를 바꾸려면 재배포해야 했다. 사내 레포처럼
+`Param`으로 옮겨 Airflow UI에서 트리거할 때 고르게 한다.
+
+```python
+params={
+    "etl_mode": Param("incremental", type="string",
+                      enum=["full_refresh", "incremental", "backfill"]),
+    "backfill_start_date": Param("YYYY-MM-DD", type="string"),
+    "backfill_end_date": Param("YYYY-MM-DD", type="string"),
+}
+```
+
+**`backfill` 모드는 우리 설계에 없던 개념**이다 — 특정 기간만 다시 적재하는 것으로, 운영 중
+데이터 문제를 발견했을 때 전체 재적재 없이 복구하는 표준 수단이다. 이번에 도입한다.
+
+Param 값은 Jinja 템플릿으로 Pod에 전달한다:
+```python
+KubernetesPodOperator(
+    arguments=["--etl-mode", "{{ params.etl_mode }}",
+               "--start-date", "{{ params.backfill_start_date }}"],
+)
+```
+
+#### 3-4-3. Slack 알람
+
+사내 레포의 `SlackAlarm` 클래스를 Block Kit 메시지 구조까지 그대로 가져오되, **전송 방식이
+다르다.** 사내는 Bot OAuth 토큰 + `chat_postMessage`이고, 우리는 Incoming Webhook을 쓴다.
+
+| | 사내 레포 | 6차 POC |
+|---|---|---|
+| 인증 | Bot OAuth 토큰 | 웹훅 URL 자체가 비밀 |
+| 전송 | `WebClient.chat_postMessage()` | 웹훅 URL로 HTTP POST |
+| 채널 지정 | 코드에서 가능 | 웹훅 생성 시 고정 |
+| Block Kit 페이로드 | — | **동일** (그대로 재사용) |
+
+`on_failure_callback=slack.fail_msg`를 DAG에 걸고, 실패 시 DAG id·task id·시각과 **로그 바로가기
+버튼**(`task_instance.log_url`)을 보낸다. 2차 POC README에서 "장애를 빠르게 감지"를 논했으면서
+정작 알림 체계는 만들지 않았던 공백을 메운다.
+
+**웹훅 미설정 시 동작**: `SLACK_WEBHOOK_URL`이 없으면 조용히 로그만 남기고 넘어간다(no-op).
+알림 설정이 없다는 이유로 파이프라인이 실패하면 안 되기 때문이다. 이 fallback 경로도 테스트한다.
+
+**웹훅 URL은 비밀정보다.** k8s Secret으로만 주입하고 git에는 절대 커밋하지 않는다(`.env`는
+gitignore). 웹훅 URL을 아는 사람은 누구나 해당 채널에 글을 쓸 수 있으므로, 유출 시 채널 설정에서
+폐기하고 재발급해야 한다.
+
+#### 3-4-4. 4개뿐인데 팩토리가 과한 것 아닌가
+
+우리는 컬렉션이 4개다. 팩토리의 진가는 사내 레포처럼 160개일 때 나온다(5차 POC에서 dbt 의존성
+자동 관리가 모델 4개로는 체감되지 않았던 것과 같은 성격).
+
+그럼에도 도입하는 이유는 **팩토리가 코드를 늘리는 게 아니라 줄이기 때문**이다. extract 로직을
+컬렉션마다 복사한 스크립트 4개 대신, 팩토리 1개 + 선언 4개(각 8줄)가 된다. "5번째 컬렉션 추가가
+얼마나 쉬운가"를 실제로 보여주는 것이 이 패턴의 요점이며, 그건 4개에서도 증명 가능하다.
+
 ---
 
 ## 4. LLM에게 맥락을 주는 3계층 방어
@@ -383,6 +497,23 @@ introspection을 호출해야 하고, 그건 지연시간과 Keycloak 부하를 
 
 `.env` 평문 대신 k8s Secret으로 주입한다. 로컬 개발 편의를 위해 `.env`도 계속 지원하되,
 k8s 매니페스트에는 실제 값이 들어가지 않도록 `Secret` 템플릿(`*.example`)만 커밋한다.
+
+관리 대상 시크릿:
+
+| 시크릿 | 쓰는 곳 | 유출 시 영향 |
+|---|---|---|
+| dev MongoDB URI (goorm_pay / goorm_ide) | extract Pod | 실 데이터 읽기 가능 |
+| Postgres 접속 정보 (role별) | dbt Pod, MCP 서버, Keycloak | mart 데이터 접근 |
+| Keycloak admin 비밀번호 | Keycloak | 인증 체계 장악 |
+| TokenHub `x-client-id` | 웹 채팅 | LLM 호출 비용 전가 |
+| **Slack 웹훅 URL** | Airflow | **해당 채널에 임의 발송 가능** |
+| TLS 인증서/키 | MCP 서버, 웹 채팅 | 통신 복호화 |
+
+Slack 웹훅은 토큰이 아니라 **URL 자체가 자격증명**이라 특히 주의한다. 코드·로그·커밋 어디에도
+남지 않게 하고, 노출되면 채널 설정에서 폐기 후 재발급한다.
+
+`.gitignore`와 별개로, **커밋 직전 시크릿 패턴 검사**를 붙인다(`hooks.slack.com/services/`,
+`mongodb+srv://`, `-----BEGIN.*PRIVATE KEY-----` 등). 실수로 커밋되는 경로를 구조적으로 막는다.
 
 ---
 
@@ -543,6 +674,15 @@ StatefulSet 안에 `keycloak` 데이터베이스를 따로 만들어** 사용한
   차단이 안 되기 때문이다(6-2). 반드시 "허용 Pod은 통하고 미허용 Pod은 막힌다"는 A/B로 검증한다.
 - **KubernetesPodOperator**: extract/dbt task가 각각 별도 Pod으로 뜨고 로그가 Airflow에
   수집되는지
+- **DAG 팩토리**: 선언 파일 하나 추가로 새 컬렉션 DAG이 생성되는지 (팩토리의 존재 이유를
+  증명하는 테스트)
+- **Dataset 연결**: extract DAG 4개가 모두 끝나야 dbt DAG이 트리거되는지, 3개만 끝났을 땐
+  트리거되지 않는지
+- **`Param` 런타임 제어**: `etl_mode=backfill` + 날짜를 UI에서 넘겼을 때 Pod에 그 값이 전달되고
+  해당 기간만 적재되는지
+- **Slack 알람 양쪽 경로**: (a) 웹훅 설정 시 실패하면 실제로 메시지가 가는지, (b) **웹훅
+  미설정 시 파이프라인이 실패하지 않고 로그만 남기는지**. (b)가 더 중요하다 — 알림 설정이
+  없다는 이유로 파이프라인이 죽으면 안 된다
 
 ---
 
@@ -553,7 +693,7 @@ StatefulSet 안에 `keycloak` 데이터베이스를 따로 만들어** 사용한
 
 | 출처 | 가져오는 것 | 이번에 바뀌는 것 |
 |---|---|---|
-| 02-airflow-poc | DAG 구조, extract 패턴 | BashOperator → KubernetesPodOperator, Airflow가 k8s로 |
+| 02-airflow-poc | DAG 구조, extract 패턴 | BashOperator → KubernetesPodOperator, Airflow가 k8s로, DAG 팩토리·Param·Slack 알람 추가 |
 | 03-mcp-poc | MCP 서버(TS), Keycloak realm, role별 Postgres 권한, 감사 로그 | `aud` 검증 추가, 토큰 5분, `get_schema_guide` 도구 추가 |
 | 04-web-chat-poc | 웹 채팅 백엔드, TokenHub 클라이언트, MCP 브릿지, PKCE 로그인 | k8s 배포, MCP 호출이 TLS+NetworkPolicy 경유 |
 | 05-dbt-poc | dbt 프로젝트 뼈대, Cosmos 통합, incremental lookback, `generate_schema_name` 오버라이드 | mock → 실데이터, 2계층(staging/mart) → 3계층+도메인, 개명/dedup 추가, Cosmos가 KUBERNETES 모드 + `TestBehavior.AFTER_ALL` |
@@ -581,3 +721,11 @@ StatefulSet 안에 `keycloak` 데이터베이스를 따로 만들어** 사용한
   드러난다(5차 POC에서 dbt 의존성 관리의 진가가 모델 4개로는 안 보였던 것과 같은 성격)
 - **테스트 실패 지점 가시성 양보**(3-3-4) — `TestBehavior.AFTER_ALL`이라 어느 모델의 테스트가
   깨졌는지는 Airflow 그래프가 아니라 로그를 봐야 안다
+- **Airflow 2.10 이상 필수**(3-4-1) — Dataset 기반 DAG 연결을 쓰므로 2.9의 Dataset 경합
+  버그(5차 POC에서 실측)를 피하려면 버전을 올려야 한다. 2.9로 내려가면 extract→dbt 연결을
+  다른 방식(TriggerDagRunOperator 등)으로 바꿔야 한다
+- **DAG 팩토리의 값어치도 규모에 비례한다**(3-4-4) — 컬렉션 4개에서는 "선언 파일이 짧다"는 것
+  이상을 보여주기 어렵다. 사내 레포처럼 160개가 되어야 진짜 효과가 드러난다
+- **Slack 알람은 실패 알림만** — 성공 알림, 지연(SLA) 알림, 데이터 품질 경고(dbt 테스트 실패
+  시 별도 알림) 등은 이번 범위 밖이다. 사내 레포의 `SlackAlarm`에는 `success_msg`도 있으나
+  매 실행마다 알림이 오면 알림 피로도가 커져 실패만 보낸다
