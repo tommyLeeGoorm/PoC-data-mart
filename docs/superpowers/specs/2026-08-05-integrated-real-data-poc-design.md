@@ -82,35 +82,36 @@ LLM에게 스키마만 주면 반드시 `ON pay.product_id = lecture.id`라고 �
 
 ```mermaid
 flowchart TB
-    subgraph Src["데이터 소스 (호스트 / 외부)"]
+    subgraph Ext["외부 (클러스터 밖)"]
         DevPay[("dev goorm_pay<br/>pay_logs, products<br/>읽기 전용")]
         DevIde[("dev goorm_ide<br/>users, lectures<br/>읽기 전용")]
-        LocalMongo[("로컬 Mongo :27021<br/>테스트 데이터")]
-        PG[("Postgres :55436<br/>staging + mart")]
-        KC["Keycloak :8085"]
+        TH["TokenHub<br/>(사내 LLM 게이트웨이)"]
+        UI["브라우저"]
     end
 
-    subgraph K8s["minikube (CNI=calico)"]
+    subgraph K8s["minikube · namespace poc06 · CNI=calico"]
         subgraph AF["Airflow"]
             Sched["scheduler / webserver"]
-            ExtPod["extract Pod<br/>06-poc-extract 이미지<br/>화이트리스트 projection"]
-            DbtPod["dbt Pod<br/>06-poc-dbt 이미지<br/>개명 + dedup"]
+            ExtPod["extract Pod<br/>poc06-extract 이미지<br/>화이트리스트 projection"]
+            DbtPod["dbt Pod<br/>poc06-dbt 이미지<br/>개명 + dedup"]
         end
+        Mongo[("MongoDB<br/>StatefulSet+PVC<br/>테스트 데이터")]
+        PG[("Postgres StatefulSet+PVC<br/>poc_mart · keycloak DB")]
+        KC["Keycloak<br/>realm=ConfigMap import"]
         MCP["MCP 서버 (ClusterIP)<br/>query_mart · list_mart_tables<br/>get_schema_guide ★신규<br/>JWT(aud 검증) · role 권한 · 감사로그"]
-        Web["웹 채팅 백엔드<br/>Keycloak PKCE · TokenHub 호출"]
+        Web["웹 채팅 (ClusterIP)<br/>Keycloak PKCE · TokenHub 호출"]
     end
-
-    UI["브라우저"]
-    TH["TokenHub<br/>(사내 LLM 게이트웨이)"]
 
     Sched -->|"KubernetesPodOperator<br/>(in-cluster 인증)"| ExtPod
     Sched -->|"Cosmos<br/>ExecutionMode.KUBERNETES"| DbtPod
-    DevPay & DevIde & LocalMongo -->|"host.minikube.internal"| ExtPod
+    DevPay & DevIde -.->|"읽기 전용"| ExtPod
+    Mongo --> ExtPod
     ExtPod -->|"staging"| PG
     DbtPod -->|"staging → mart"| PG
     PG --> MCP
+    KC --> PG
     Web -->|"TLS · NetworkPolicy로<br/>이 경로만 허용"| MCP
-    UI --> Web
+    UI -->|"port-forward"| Web
     Web <-->|"Auth Code + PKCE"| KC
     MCP -->|"JWKS 검증"| KC
     Web <-->|"x-client-id"| TH
@@ -124,19 +125,27 @@ dbt는 5차 POC에서 쓴 Cosmos를 유지하되 `ExecutionMode.KUBERNETES`로 �
 `KubernetesPodOperator`를 쓰므로 "dbt 모델 하나 = Pod 하나"가 되고, 5차에서 겪은 protobuf 충돌을
 격리 venv로 우회할 필요 자체가 없어진다.
 
-### 포트 배정 (기존 POC와 충돌 없음)
+### 네트워크 / 접근 경로
 
-호스트에서 docker-compose로 뜨는 것만 포트를 잡는다. k8s 안의 서비스는 ClusterIP이며,
-Airflow UI와 웹 채팅은 `kubectl port-forward`로 접근한다.
+모든 컴포넌트가 `poc06` 네임스페이스 안에 있고, 서로 **k8s 서비스 DNS**로 통신한다
+(`postgres.poc06.svc.cluster.local` 등). 호스트 포트를 잡는 것이 없으므로 **기존 POC와 포트가
+충돌할 일 자체가 없다**.
 
-| 서비스 | 위치 | 포트 | 기존 사용 중 |
-|---|---|---|---|
-| 로컬 Mongo | docker-compose | 27021 | 27018~27020 |
-| Postgres | docker-compose | 55436 | 55432~55435 |
-| Keycloak | docker-compose | 8085 | 8082 |
-| Airflow UI | k8s (port-forward) | 8084 | 8081~8083 |
-| 웹 채팅 | k8s (port-forward) | 3001 | 3000 |
-| MCP 서버 | k8s (ClusterIP, 외부 노출 없음) | 8091 | 8090 |
+클러스터 밖에서 봐야 하는 것만 `kubectl port-forward`로 연다:
+
+| 대상 | 접근 방법 |
+|---|---|
+| 웹 채팅 UI | `kubectl port-forward svc/web-chat 3001:3001 -n poc06` |
+| Airflow UI | `kubectl port-forward svc/airflow-webserver 8084:8080 -n poc06` |
+| Keycloak 관리 콘솔 | `kubectl port-forward svc/keycloak 8085:8080 -n poc06` |
+| MCP 서버 (개발자 디버깅용) | `kubectl port-forward svc/mcp 8091:8091 -n poc06` |
+| Postgres (쿼리 확인용) | `kubectl port-forward svc/postgres 55436:5432 -n poc06` |
+
+**단, 웹 채팅의 Keycloak 로그인은 브라우저 리다이렉트가 얽힌다.** 브라우저는 클러스터 밖에
+있으므로 Keycloak의 issuer URL과 redirect URI가 브라우저·서버 양쪽에서 같은 주소로 해석돼야
+한다. 이 값을 `http://localhost:8085`로 통일하고, 웹 채팅 Pod에서도 같은 주소로 Keycloak에
+닿도록 `hostAliases` 또는 Keycloak `KC_HOSTNAME` 설정으로 맞춘다 (4차 POC에서 이미 PKCE
+리다이렉트를 다뤄봤으므로 구현 시 그 경험을 재사용한다).
 
 ---
 
@@ -167,11 +176,11 @@ USERS_PROJECTION = {
 | `users` | dev goorm_ide | id, name, email, signup_date, last_login_date, state, level |
 | `lectures` | dev goorm_ide | index, id, subject, type, contentsType, origin_channel_index, is_started, create_time |
 
-**dev는 읽기 전용.** 테스트 데이터는 로컬 Mongo(:27021)에 넣고, extract가 양쪽을 읽어 staging에
+**dev는 읽기 전용.** 테스트 데이터는 클러스터 안 MongoDB(StatefulSet)에 넣고, extract가 양쪽을 읽어 staging에
 합친다. staging의 모든 테이블에 `source_env` 컬럼(`dev` | `local_test`)을 둬서 어느 쪽에서 온
 데이터인지 항상 구분 가능하게 한다.
 
-### 3-2. 테스트 데이터 (로컬 Mongo)
+### 3-2. 테스트 데이터 (클러스터 내 MongoDB)
 
 dev에 없어서 검증이 불가능한 케이스를 로컬에 만든다:
 
@@ -262,9 +271,9 @@ introspection을 호출해야 하고, 그건 지연시간과 Keycloak 부하를 
 ### 5-3. 서비스 간 통신
 
 - MCP 서버를 **ClusterIP로만** 노출 (Ingress 없음) → 클러스터 외부에서 직접 접근 불가
-- **NetworkPolicy**로 `app=web-chat` 라벨 Pod에서 오는 트래픽만 허용 — 6-1에서 실제 차단
+- **NetworkPolicy**로 `app=web-chat` 라벨 Pod에서 오는 트래픽만 허용 — 6-2에서 실제 차단
   동작을 검증한 패턴이다. **단, Calico CNI가 전제**이며 기본 CNI에서는 아무 효과가 없다
-  (6-1 참고). 클러스터 생성 명령에 `--cni=calico`가 빠지면 이 통제가 조용히 사라지므로,
+  (6-2 참고). 클러스터 생성 명령에 `--cni=calico`가 빠지면 이 통제가 조용히 사라지므로,
   README와 Makefile에 이 옵션을 고정하고 테스트로도 검증한다.
 - 그 구간도 **자체 서명 인증서로 TLS** 적용 (인증서는 k8s Secret으로 주입)
 
@@ -279,15 +288,59 @@ k8s 매니페스트에는 실제 값이 들어가지 않도록 `Secret` 템플�
 
 ## 6. k8s 배포 범위
 
-**배포 대상**: MCP 서버, 웹 채팅 백엔드(+정적 UI), **Airflow**(scheduler/webserver), **extract/dbt
-task Pod**
-**배포 대상 아님**: Postgres, Keycloak, Mongo — docker-compose 유지 (상태 저장 컴포넌트는
-StatefulSet/PVC까지 가면 그것만으로 POC 하나 분량)
+**전부 k8s에 넣는다. docker-compose를 쓰지 않는다.**
 
-Airflow를 k8s에 넣는 이유는 `KubernetesPodOperator`(6-2) 때문이다. Airflow가 클러스터 안에 있어야
-in-cluster 인증으로 Pod을 생성할 수 있다.
+| 컴포넌트 | k8s 리소스 |
+|---|---|
+| Postgres (staging/mart + Keycloak용 DB) | StatefulSet + PVC |
+| MongoDB (테스트 데이터) | StatefulSet + PVC |
+| Keycloak | Deployment (realm은 ConfigMap + `--import-realm`) |
+| Airflow scheduler / webserver | Deployment |
+| extract / dbt task | `KubernetesPodOperator`가 동적 생성 (6-3) |
+| MCP 서버 | Deployment + ClusterIP |
+| 웹 채팅 | Deployment + ClusterIP |
 
-### 6-1. 검증된 실행 환경 (2026-08-05 실측)
+**통일해서 얻는 것:**
+- `host.minikube.internal` 우회가 사라지고 전부 k8s 서비스 DNS(`postgres.poc06.svc.cluster.local`)로 통일
+- **DB에도 NetworkPolicy를 걸 수 있다.** 호스트에 두면 Postgres가 클러스터 어느 Pod에서나 접근
+  가능하지만, k8s 안에 넣으면 "Airflow task Pod과 MCP 서버만 Postgres 접근 허용"을 강제할 수 있다.
+  5-3의 격리가 애플리케이션 계층뿐 아니라 데이터 계층까지 확장된다.
+- `kubectl get pods` 한 번으로 전체 상태 파악
+
+Airflow를 k8s에 넣는 이유는 `KubernetesPodOperator`(6-3) 때문이기도 하다. Airflow가 클러스터
+안에 있어야 in-cluster 인증으로 Pod을 생성할 수 있다.
+
+### 6-0. 리소스 예산 (실측 기반)
+
+기존 POC들의 실제 컨테이너 메모리 사용량을 측정해 산정했다.
+
+| 컴포넌트 | 예상 메모리 | 근거 |
+|---|---|---|
+| k8s 시스템 + Calico | ~700 MB | 현재 클러스터 실측 |
+| Keycloak | ~620 MB | 03-mcp-poc 실측 |
+| Airflow scheduler | ~680 MB | 05-dbt-poc 실측 |
+| Airflow webserver | ~630 MB | 05-dbt-poc 실측 |
+| MongoDB | ~150 MB | 02/05-poc 실측 |
+| Postgres | ~50 MB | 03/05-poc 실측 |
+| MCP + 웹채팅 (Node) | ~200 MB | 03/04-poc 기준 |
+| **정상 상태 합계** | **~3.0 GB** | |
+| task Pod 실행 시 순간 | +~400 MB | |
+
+**전제 조건 두 가지:**
+1. `minikube start --memory=6144` (기본 4GB로는 빠듯함)
+2. **예전 POC docker-compose 스택을 내린다.** 현재 01~05번 스택이 유휴 상태로 약 3.5 GB를
+   점유 중이며, Docker Desktop 총량이 7.75 GB라 이걸 안 내리면 6 GB를 minikube에 줄 수 없다.
+   06이 이들을 대체하므로 `docker compose down`으로 정리한다.
+
+### 6-1. Keycloak의 DB 의존성 (신규 작업)
+
+Keycloak은 프로덕션 모드에서 외부 DB를 요구한다. 별도 인스턴스를 띄우지 않고 **같은 Postgres
+StatefulSet 안에 `keycloak` 데이터베이스를 따로 만들어** 사용한다(`poc_mart`와 분리). init
+스크립트에서 두 DB를 함께 생성한다.
+
+기동 순서는 readiness probe로 처리한다: Postgres Ready → Keycloak Ready → 앱/Airflow.
+
+### 6-2. 검증된 실행 환경 (2026-08-05 실측)
 
 설계에 넣기 전에 **모든 전제조건을 실제로 실행해서 확인**했다. 아래는 추정이 아니라 실측 결과다.
 
@@ -295,7 +348,7 @@ in-cluster 인증으로 Pod을 생성할 수 있다.
 |---|---|
 | minikube (docker driver, k8s v1.35.1) | ✅ 기동 |
 | `minikube docker-env`로 로컬 이미지 빌드 → `imagePullPolicy: Never`로 Pod 실행 | ✅ 동작 (`pymongo 4.8.0` 출력 확인) |
-| Pod → 호스트 docker-compose 서비스 (`host.minikube.internal:55434`) | ✅ 접속 |
+| Pod → 호스트 서비스 (`host.minikube.internal:55434`) | ✅ 접속 (전부 k8s로 옮기며 불필요해졌지만, dev MongoDB 접근 경로 확보 차원에서 유효) |
 | **기본 CNI에서 NetworkPolicy** | ❌ **강제되지 않음** |
 | **Calico CNI에서 NetworkPolicy** | ✅ 강제됨 |
 
@@ -314,7 +367,7 @@ in-cluster 인증으로 Pod을 생성할 수 있다.
 
 마지막 두 줄이 5-3에서 쓸 실제 패턴이며, 실측으로 동작을 확인했다.
 
-### 6-2. KubernetesPodOperator로 전환
+### 6-3. KubernetesPodOperator로 전환
 
 2~5차 POC는 `BashOperator`로 `python -m extract...`를 실행했다. 6차에서는
 `KubernetesPodOperator`로 바꿔 **task마다 독립 컨테이너 이미지**를 쓴다.
@@ -331,17 +384,23 @@ in-cluster 인증으로 Pod을 생성할 수 있다.
 | 리소스 제한 | 없음 | Pod마다 `resources.limits` |
 | 격리 | 같은 worker의 자원 공유 | 완전 격리 |
 
-**이미지 구성**: `06-poc-extract`(pymongo+sqlalchemy), `06-poc-dbt`(dbt-postgres) 2개로 나눈다.
-`minikube docker-env`로 빌드하고 `imagePullPolicy: Never`를 쓴다(레지스트리 불필요 — 6-1에서 검증).
+**이미지 구성**: `poc06-extract`(pymongo+sqlalchemy), `poc06-dbt`(dbt-postgres) 2개로 나눈다.
+`minikube docker-env`로 빌드하고 `imagePullPolicy: Never`를 쓴다(레지스트리 불필요 — 6-2에서 검증).
 
-**시크릿 주입**: Mongo URI, Postgres DSN은 k8s Secret으로 만들어 `env_from`으로 Pod에 주입한다
+**시크릿 주입**: dev Mongo URI, Postgres DSN은 k8s Secret으로 만들어 `env_from`으로 Pod에 주입한다
 (`.env` 평문 파일을 컨테이너에 마운트하지 않는다).
 
-### 6-3. k8s Pod → 호스트 서비스 접근
+### 6-4. 클러스터 밖 의존성
 
-Postgres/Keycloak/Mongo는 호스트의 docker-compose에 있으므로, Pod에서
-`host.minikube.internal`(6-1에서 접속 확인)로 접근한다. 이 값은 ConfigMap으로 분리해 다른 k8s
-런타임을 쓸 때 한 곳만 고치면 되게 한다.
+전부 k8s로 옮겼지만 두 가지는 여전히 클러스터 밖에 있다:
+
+| 대상 | 접근 방법 |
+|---|---|
+| dev MongoDB (goorm_pay / goorm_ide) | extract Pod에서 외부 네트워크로 직접 접속. 접속 문자열은 k8s Secret |
+| TokenHub (사내 LLM 게이트웨이) | 웹 채팅 Pod에서 HTTPS로 호출 |
+
+둘 다 우리가 통제하는 대상이 아니므로 k8s로 가져올 수 없다. NetworkPolicy에서 egress를 막지
+않도록 주의한다(egress 정책을 쓸 경우 이 두 경로를 명시적으로 허용).
 
 ---
 
@@ -399,11 +458,16 @@ Postgres/Keycloak/Mongo는 호스트의 docker-compose에 있으므로, Pod에�
 ## 10. 알려진 스코프 한계
 
 - 토큰 즉시 폐기 불가 (5분 수명으로 완화, 5-2 참고)
-- Postgres/Keycloak/Mongo는 k8s 미배포 (docker-compose 유지)
 - mTLS 아님 — 자체 서명 TLS + NetworkPolicy 조합
-- **NetworkPolicy는 Calico CNI 전제** — 기본 CNI로 클러스터를 만들면 이 통제가 조용히 사라진다(6-1)
+- **NetworkPolicy는 Calico CNI 전제** — 기본 CNI로 클러스터를 만들면 이 통제가 조용히 사라진다(6-2)
 - `dim_product` 없음 (의도적, 1-3 참고). 향후 `products`와 매칭되는 결제가 dev에 생기면 재검토
 - 스키마 가이드는 사람이 작성 — 자동 생성이 아니라 최신성 테스트로만 보호
 - dev 데이터 20건 규모라 성능 특성은 검증 불가
 - 이미지를 `minikube docker-env`로 빌드하므로 레지스트리를 쓰지 않는다 — 실제 운영에서는
   레지스트리 push/pull과 이미지 태그 전략이 추가로 필요하다
+- **단일 노드 클러스터** — 고가용성, 노드 장애, Pod 재스케줄링은 검증 불가. Postgres/Mongo도
+  StatefulSet이지만 복제본 1개라 실질적으로는 단일 인스턴스다
+- **메모리 예산이 빠듯하다**(6-0) — 기존 POC 스택을 내리지 않으면 클러스터가 안 뜬다. Airflow
+  webserver를 빼면 ~630 MB를 아낄 수 있으나 DAG 그래프를 눈으로 못 봐서 유지한다
+- Keycloak을 프로덕션 모드로 띄우되 TLS는 클러스터 내부 통신에만 적용 — 실제 운영이라면
+  Keycloak 자체도 인증서와 정식 hostname 설정이 필요하다
