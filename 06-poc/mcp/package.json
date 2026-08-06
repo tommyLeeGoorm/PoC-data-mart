@@ -1,0 +1,36 @@
+{
+  "name": "poc06-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "dev": "tsx watch src/app.ts",
+    "start": "node dist/src/app.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "latest",
+    "@modelcontextprotocol/hono": "latest",
+    "@hono/node-server": "latest",
+    "hono": "latest",
+    "zod": "latest",
+    "jsonwebtoken": "latest",
+    "jwks-rsa": "latest",
+    "pg": "latest",
+    "dotenv": "latest"
+  },
+  "devDependencies": {
+    "typescript": "latest",
+    "tsx": "latest",
+    "vitest": "latest",
+    "@types/node": "latest",
+    "@types/jsonwebtoken": "latest",
+    "@types/pg": "latest"
+  },
+  "overrides": {
+    "jwks-rsa": {
+      "jose": "^5.9.6"
+    }
+  }
+}

@@ -1,0 +1,99 @@
+# Postgres — 6차 POC의 단일 Postgres 인스턴스.
+# 이 안에 DB 3개를 둔다: poc_mart(데이터 마트), keycloak(인증), airflow(메타DB).
+# 스키마/role/테이블은 여기서 안 만든다 — Alembic(Task 5)이 담당(인프라 vs 스키마 분리).
+
+# ── 1) 초기화 SQL: postgres 이미지는 POSTGRES_DB 하나만 자동 생성하므로
+#       나머지 두 DB는 초기화 스크립트로 만든다. (data 디렉터리가 빈 최초 1회만 실행됨)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init
+  namespace: poc06
+data:
+  001-create-databases.sql: |
+    CREATE DATABASE keycloak;
+    CREATE DATABASE airflow;
+    -- poc_mart 는 POSTGRES_DB 로 자동 생성됨. 스키마/role 은 Alembic(Task 5).
+---
+# ── 2) StatefulSet: 데이터가 살아남아야 하므로 Deployment 가 아니라 StatefulSet + PVC.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: poc06
+spec:
+  serviceName: postgres # headless 연결용 (StatefulSet 필수 필드)
+  replicas: 1 # 단일 인스턴스 (스펙 10: HA 아님)
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres # NetworkPolicy(Task 20)가 이 라벨을 대상으로 통제
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_USER
+              value: poc
+            - name: POSTGRES_PASSWORD
+              value: poc # 로컬 기본값 (실 시크릿은 Mongo URI 등 — 스펙 5-4)
+            - name: POSTGRES_DB
+              value: poc_mart
+            # 데이터를 PVC 루트가 아닌 하위 디렉터리에 둔다.
+            # (PVC 루트의 lost+found 때문에 initdb 가 실패하는 흔한 함정 회피)
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          readinessProbe:
+            # "연결 가능"이 아니라 "쿼리 받을 준비 완료"를 본다.
+            # 뒤 컴포넌트(Keycloak/Airflow)가 이 신호를 기다렸다 뜬다(스펙 6-1).
+            # timeoutSeconds 기본값(1s)은 노드에 부하가 걸리면 쉽게 넘어가
+            # probe exec가 계속 쌓이는 원인이 될 수 있어 여유를 둔다.
+            exec:
+              command: ["pg_isready", "-U", "poc", "-d", "poc_mart"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+      volumes:
+        - name: init
+          configMap:
+            name: postgres-init
+  # PVC 템플릿: k8s 가 이 StatefulSet 전용 디스크 1Gi 를 잡아준다.
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
+---
+# ── 3) Service: 클러스터 내부에서 postgres:5432 로 접근 (ClusterIP, 외부 노출 없음).
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: poc06
+spec:
+  selector:
+    app: postgres
+  ports:
+    - port: 5432
+      targetPort: 5432

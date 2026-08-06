@@ -1,0 +1,23 @@
+# dbt 전용 이미지(스펙 6-3: task별 이미지 격리). dbt-postgres 만 — Airflow/pymongo 미포함.
+# Cosmos(Task 13)가 이 이미지로 모델별 Pod 을 띄운다.
+FROM python:3.12-slim
+
+WORKDIR /dbt
+
+# dbt-postgres 만 설치(pyproject 와 동일 핀). 어댑터가 dbt-core 를 함께 끌어온다.
+RUN pip install --no-cache-dir "dbt-postgres>=1.7,<2.0"
+
+# dbt 프로젝트 복사(models/macros/tests/dbt_project.yml 등)
+COPY dbt/ /dbt/
+
+# 로컬용 profiles.yml(target dev, poc/poc)이 워킹디렉토리에 딸려 들어온다. dbt 는
+# 워킹디렉토리의 profiles.yml 을 ~/.dbt/profiles.yml 보다 우선하므로, 지우지 않으면
+# 클러스터에서도 로컬 dev 프로파일로 붙어버린다(실제로 target=dev 로 실행되는 버그 확인).
+RUN rm -f /dbt/profiles.yml
+
+# 클러스터용 프로파일을 dbt 기본 위치에 배치 → 파드에서 별도 설정 없이 자동 인식
+RUN mkdir -p /root/.dbt
+COPY dbt/profiles.k8s.yml /root/.dbt/profiles.yml
+
+# `dbt run --select staging` 처럼 서브커맨드만 인자로 넘긴다
+ENTRYPOINT ["dbt"]

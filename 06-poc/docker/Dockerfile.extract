@@ -1,0 +1,21 @@
+# extract 전용 이미지 — 스펙 6-3: task 별 이미지로 의존성 충돌을 원천 차단한다.
+# dbt/airflow/pytest 의존성은 포함하지 않는다(오직 Mongo→Postgres 추출에 필요한 것만).
+FROM python:3.12-slim
+
+WORKDIR /app
+
+# 코어 추출 의존성만 설치(pyproject [project].dependencies 와 일치).
+# psycopg2-binary 는 휠로 설치되어 빌드 도구가 불필요하다.
+RUN pip install --no-cache-dir \
+    "pymongo>=4.8" \
+    "sqlalchemy>=1.4,<2.0" \
+    "psycopg2-binary>=2.9" \
+    "alembic>=1.13" \
+    "python-dotenv>=1.0"
+
+# extract 패키지 + alembic 마이그레이션(스키마 참조용)만 복사.
+COPY extract/ ./extract/
+COPY mart/ ./mart/
+
+# Airflow KubernetesPodOperator 가 `--collection ... --etl-mode ...` 인자를 넘긴다.
+ENTRYPOINT ["python", "-m", "extract"]

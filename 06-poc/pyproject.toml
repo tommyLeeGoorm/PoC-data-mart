@@ -1,0 +1,25 @@
+[project]
+name = "poc06"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "pymongo>=4.8",
+    "sqlalchemy>=1.4,<2.0",
+    "psycopg2-binary>=2.9",
+    "alembic>=1.13",
+    "python-dotenv>=1.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "pyyaml>=6.0",
+    "dbt-postgres>=1.7,<2.0",
+    "apache-airflow>=2.10,<2.11",
+    "apache-airflow-providers-cncf-kubernetes>=10.10.0",
+    "astronomer-cosmos[kubernetes]>=1.15.1",
+    "requests>=2.34.2",
+]
+
+[tool.pytest.ini_options]
+pythonpath = [".", "airflow/dags"]

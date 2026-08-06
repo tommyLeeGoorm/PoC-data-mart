@@ -1,0 +1,22 @@
+# intermediate 계층 문서 + 조인/dedup 정확성 검증(스모크 수준).
+# 실 매칭 건수/매출 정합성 회귀는 marts 단계 커스텀 테스트에서(Task 10).
+version: 2
+
+models:
+  - name: int_users_deduplicated
+    description: "user_id 중복 제거의 유일 지점(가장 최근 로그인 1행). 이후 fan-out 불가."
+    columns:
+      - name: user_id
+        description: "dedup 후 유일해야 함"
+        tests: [unique, not_null]
+
+  - name: int_purchase_lecture_joined
+    description: "결제↔강의 LEFT JOIN(product_id=lectures.index). 미매칭은 lecture_title IS NULL 로 관측."
+    columns:
+      - name: purchase_id
+        description: "구매 원자 식별자"
+        tests: [unique, not_null]
+      - name: buyer_user_id
+        tests: [not_null]
+      - name: lecture_id
+        tests: [not_null]

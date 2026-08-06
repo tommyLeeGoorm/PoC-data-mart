@@ -1,0 +1,17 @@
+# dbt_project.yml 의 profile: "poc06" 이 여기서 같은 이름을 찾아 접속한다.
+# 코드는 안 건드리고 이 파일(또는 env)만 바꿔 로컬/클러스터를 오간다.
+# 클러스터에서는 DBT_HOST=postgres.poc06.svc.cluster.local, 로컬 검증은 localhost:55436.
+poc06:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('DBT_HOST', 'postgres') }}"
+      port: "{{ env_var('DBT_PORT', '5432') | int }}"
+      user: "{{ env_var('DBT_USER', 'poc') }}"
+      password: "{{ env_var('DBT_PASS', 'poc') }}"
+      dbname: "{{ env_var('DBT_DBNAME', 'poc_mart') }}"
+      # 아래 schema 는 +schema 를 안 정한 모델의 fallback 기본값일 뿐 —
+      # 실제로는 dbt_project.yml + generate_schema_name 매크로가 계층별 스키마를 강제한다.
+      schema: staging
+      threads: 4

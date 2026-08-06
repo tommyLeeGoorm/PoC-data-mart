@@ -1,0 +1,59 @@
+# NetworkPolicy — Calico CNI 전제(스펙 6-2). 기본 CNI(minikube 기본값)에서는 이 파일이
+# apply는 성공하지만 아무 효과가 없다 — `kubectl get pods -n kube-system | grep calico`로
+# 반드시 확인한다(README/Makefile이 `--cni=calico`를 고정해야 하는 이유).
+#
+# 이 파일은 ingress만 제한한다(스펙 8 Verification에 명시된 A/B 대상 — MCP, Postgres).
+# egress 전면 default-deny는 하지 않는다: 웹 채팅(TokenHub)·extract(dev Mongo)의 외부 호출을
+# 깨지 않으면서 안전하게 잠그려면 목적지별 허용 규칙을 정교하게 짜야 하는데, 이 POC의
+# 검증 체크리스트(Task 20)에는 egress 차단 A/B가 없다 — 범위를 넘는 변경으로 클러스터
+# 내부 통신(DNS, Keycloak-Postgres 등)을 깨뜨릴 위험이 이 항목의 가치보다 크다고 판단했다.
+
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mcp-ingress
+  namespace: poc06
+spec:
+  podSelector:
+    matchLabels:
+      app: mcp
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: web-chat
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres-ingress
+  namespace: poc06
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: airflow-scheduler
+        - podSelector:
+            matchLabels:
+              app: airflow-webserver
+        - podSelector:
+            matchLabels:
+              app: mcp
+        # Keycloak도 자기 realm 데이터를 postgres:5432/keycloak DB에 저장한다 —
+        # 스펙 6 표에는 명시되지 않았지만 빠지면 Keycloak이 못 뜬다(실측).
+        - podSelector:
+            matchLabels:
+              app: keycloak
+        # extract/dbt task Pod: Airflow KubernetesPodOperator(Cosmos 포함)가 만드는
+        # 모든 Pod에 자동으로 붙는 라벨이다(고정 app= 라벨이 없어 이걸로 잡는다, 실측).
+        - podSelector:
+            matchLabels:
+              kubernetes_pod_operator: "True"

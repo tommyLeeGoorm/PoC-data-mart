@@ -1,0 +1,92 @@
+{
+  "realm": "mart-poc",
+  "enabled": true,
+  "accessTokenLifespan": 300,
+  "roles": {
+    "realm": [
+      { "name": "mart-engineer", "description": "marts_core/marts_finance/marts_education 전체 조회" },
+      { "name": "mart-viewer", "description": "marts_finance만 조회 가능" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "mcp-server",
+      "publicClient": true,
+      "enabled": true,
+      "directAccessGrantsEnabled": true,
+      "standardFlowEnabled": false,
+      "protocol": "openid-connect",
+      "protocolMappers": [
+        {
+          "name": "aud-mcp-server",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "mcp-server",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "aud-test-client",
+      "description": "테스트 전용 — web-chat은 PKCE만 지원(password grant 불가)이라 aud!=mcp-server 토큰을 자동화 테스트에서 뽑으려고 만든 클라이언트(스펙 5-1/8, auth.test.ts).",
+      "publicClient": true,
+      "enabled": true,
+      "directAccessGrantsEnabled": true,
+      "standardFlowEnabled": false,
+      "protocol": "openid-connect"
+    },
+    {
+      "clientId": "web-chat",
+      "description": "web-chat이 BFF로서 사용자 대신 MCP를 호출하므로(스펙 5-1), 자기 세션 토큰에도 aud: mcp-server를 넣는다 — 안 넣으면 web-chat 로그인 토큰 자체로 MCP를 못 부른다(실측, 403).",
+      "publicClient": true,
+      "enabled": true,
+      "directAccessGrantsEnabled": false,
+      "standardFlowEnabled": true,
+      "protocol": "openid-connect",
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "redirectUris": ["http://localhost:3001/*"],
+      "webOrigins": ["http://localhost:3001"],
+      "protocolMappers": [
+        {
+          "name": "aud-mcp-server",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "mcp-server",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "engineer1",
+      "email": "engineer1@example.com",
+      "firstName": "Engineer",
+      "lastName": "One",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "engineer1pw", "temporary": false }],
+      "realmRoles": ["mart-engineer"]
+    },
+    {
+      "username": "viewer1",
+      "email": "viewer1@example.com",
+      "firstName": "Viewer",
+      "lastName": "One",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "viewer1pw", "temporary": false }],
+      "realmRoles": ["mart-viewer"]
+    }
+  ]
+}

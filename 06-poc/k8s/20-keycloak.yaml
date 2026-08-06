@@ -1,0 +1,105 @@
+# Keycloak — realm-export.json을 ConfigMap으로 마운트해 `--import-realm`으로 부팅 시
+# 자동 임포트한다. 브라우저(port-forward localhost:8085)와 서버(web-chat Pod, Task 18/19에서
+# hostAliases로 localhost를 이 Service로 매핑)가 같은 issuer를 보도록 KC_HOSTNAME을
+# localhost:8085로 고정한다(스펙 2 — 안 고정하면 두 경로의 iss 클레임이 달라져 검증이 깨진다).
+#
+# ConfigMap은 이 파일에 JSON을 인라인하지 않고 별도 커맨드로 만든다(realm-export.json과
+# 내용이 어긋나는 것을 방지 — kubectl create configmap이 항상 원본 파일을 그대로 읽는다):
+#   kubectl create configmap keycloak-realm -n poc06 \
+#     --from-file=realm-export.json=keycloak/realm-export.json \
+#     --dry-run=client -o yaml | kubectl apply -f -
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keycloak
+  namespace: poc06
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: keycloak
+  template:
+    metadata:
+      labels:
+        app: keycloak
+    spec:
+      containers:
+        - name: keycloak
+          image: quay.io/keycloak/keycloak:26.0
+          args: ["start", "--import-realm"]
+          ports:
+            - containerPort: 8080
+          env:
+            - name: KC_DB
+              value: postgres
+            - name: KC_DB_URL
+              value: jdbc:postgresql://postgres:5432/keycloak
+            - name: KC_DB_USERNAME
+              value: poc
+            - name: KC_DB_PASSWORD
+              value: poc
+            - name: KC_HOSTNAME
+              value: localhost
+            - name: KC_HOSTNAME_PORT
+              value: "8085"
+            - name: KC_HOSTNAME_STRICT
+              value: "false"
+            - name: KC_HTTP_ENABLED
+              value: "true"
+            - name: KC_HEALTH_ENABLED
+              value: "true"
+            - name: KC_PROXY_HEADERS
+              value: xforwarded
+            - name: KEYCLOAK_ADMIN
+              value: admin
+            - name: KEYCLOAK_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: poc06-secrets
+                  key: KEYCLOAK_ADMIN_PASSWORD
+          volumeMounts:
+            - name: realm
+              mountPath: /opt/keycloak/data/import
+          resources:
+            requests:
+              cpu: 300m
+              memory: 768Mi
+            limits:
+              cpu: 1
+              memory: 1Gi
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 9000
+            initialDelaySeconds: 40
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 8
+      volumes:
+        - name: realm
+          configMap:
+            name: keycloak-realm
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak
+  namespace: poc06
+spec:
+  # 고정 ClusterIP: web-chat Pod(Task 19)이 hostAliases로 "localhost"를 이 주소에
+  # 매핑해야 브라우저와 서버가 같은 issuer(http://localhost:8085)로 Keycloak을 본다
+  # (스펙 2). hostAliases는 IP를 정적으로 박아야 해서 서비스 CIDR(10.96.0.0/12) 안에서
+  # kube-dns(10.96.0.10) 등 예약된 것과 안 겹치는 주소를 고정한다.
+  clusterIP: 10.96.0.85
+  selector:
+    app: keycloak
+  ports:
+    - name: internal
+      port: 8080
+      targetPort: 8080
+    # 브라우저와 동일한 8085로도 클러스터 내부에서 접근 가능하게 한다(web-chat이
+    # hostAliases + 이 포트로 "http://localhost:8085/..."를 그대로 쓸 수 있도록).
+    - name: browser-parity
+      port: 8085
+      targetPort: 8080

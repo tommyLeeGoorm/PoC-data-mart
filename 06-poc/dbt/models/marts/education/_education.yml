@@ -1,0 +1,16 @@
+version: 2
+
+models:
+  - name: instructor_revenue
+    description: "강사(판매자)별 매출(COMPLETE만). seller_user_id null 가능."
+    columns:
+      - name: total_revenue
+        tests: [not_null]
+
+  - name: lecture_sales_summary
+    description: "강의별 판매수·매출 요약(COMPLETE만, dim_lecture 조인)."
+    columns:
+      - name: sales_count
+        tests: [not_null]
+      - name: total_revenue
+        tests: [not_null]

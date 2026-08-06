@@ -1,0 +1,16 @@
+version: 2
+
+models:
+  - name: daily_revenue
+    description: "날짜별 매출 사전집계(COMPLETE만). 흔한 질문을 조인 없이 답(스펙 4-2)."
+    columns:
+      - name: revenue_date
+        tests: [not_null, unique]
+      - name: total_revenue
+        tests: [not_null]
+
+  - name: revenue_by_lecture
+    description: "강의별 매출 사전집계(COMPLETE만)."
+    columns:
+      - name: total_revenue
+        tests: [not_null]

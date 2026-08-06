@@ -1,0 +1,71 @@
+# MongoDB — 6차 POC의 "로컬 테스트 데이터" 저장소.
+# dev Mongo(goorm_pay/goorm_ide)는 읽기 전용이라 못 건드리므로,
+# dev에 없는 검증 케이스(스펙 3-2)를 이 클러스터 내 Mongo에 심는다.
+# extract(Task 6)가 dev + 이 로컬 Mongo 양쪽을 읽어 staging에 합친다.
+
+# ── StatefulSet: Mongo도 데이터가 살아남아야 하므로 PVC 사용.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mongo
+  namespace: poc06
+spec:
+  serviceName: mongo
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mongo
+  template:
+    metadata:
+      labels:
+        app: mongo # NetworkPolicy(Task 20) 대상 라벨
+    spec:
+      containers:
+        - name: mongo
+          image: mongo:7
+          ports:
+            - containerPort: 27017
+          volumeMounts:
+            - name: data
+              mountPath: /data/db # mongo 기본 데이터 경로
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          readinessProbe:
+            # "ping" 이 응답해야 쿼리 받을 준비 완료.
+            # mongosh는 Node.js 기반이라 기동에 1초 이상 걸릴 수 있음 —
+            # timeoutSeconds 기본값(1s)로는 부하 시 타임아웃이 계속 나서
+            # kubelet이 이전 mongosh를 못 죽인 채 5초마다 새로 fork,
+            # 좀비 프로세스가 쌓여 노드 메모리를 고갈시켰다 (장애 원인).
+            exec:
+              command:
+                ["mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
+---
+# ── Service: 클러스터 내부에서 mongo:27017 로 접근 (ClusterIP).
+apiVersion: v1
+kind: Service
+metadata:
+  name: mongo
+  namespace: poc06
+spec:
+  selector:
+    app: mongo
+  ports:
+    - port: 27017
+      targetPort: 27017

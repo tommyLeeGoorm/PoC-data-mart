@@ -1,0 +1,15 @@
+# 클러스터 실행용 dbt 프로파일. Dockerfile.dbt 가 이 파일을 /root/.dbt/profiles.yml 로 배치 →
+# 파드 안에서 dbt 가 자동 인식. dbt_project.yml 의 profile: "poc06" 과 이름을 맞춘다.
+# 로컬용(profiles.yml, target dev)과 분리 — 코드 안 건드리고 실행 환경만 교체.
+poc06:
+  target: prod
+  outputs:
+    prod:
+      type: postgres
+      host: "{{ env_var('DBT_HOST', 'postgres') }}" # 같은 ns 서비스 DNS
+      port: "{{ env_var('DBT_PORT', '5432') | int }}"
+      user: "{{ env_var('DBT_USER', 'mart_writer') }}" # writer: staging INSERT + marts CREATE
+      password: "{{ env_var('MART_WRITER_PASSWORD') }}" # Secret 주입(기본값 없음 — 반드시 env)
+      dbname: "{{ env_var('DBT_DBNAME', 'poc_mart') }}"
+      schema: staging # 기본값; macro가 계층별 스키마 오버라이드
+      threads: 4

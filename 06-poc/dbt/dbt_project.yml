@@ -1,0 +1,42 @@
+# dbt 프로젝트 정의 — dbt 명령이 가장 먼저 읽는 파일. "무엇을 어느 계층/스키마로 만들지".
+# 실제 접속 정보는 profiles.yml 에 분리(같은 이름 'poc06' 으로 매칭).
+name: "poc06"
+version: "1.0.0"
+config-version: 2
+profile: "poc06"
+
+model-paths: ["models"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+seed-paths: ["seeds"]
+analysis-paths: ["analyses"]
+snapshot-paths: ["snapshots"]
+
+target-path: "target"
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+# 3계층(스펙 3-3):
+#  - staging      : 원본 1:1 정제, view (즉시 생성, 원본 이름 유지 → 추적성)
+#  - intermediate : dedup/조인을 '단 한 곳'에서만 정의, view
+#  - marts        : 도메인별 최종 산출물, table (조회 성능)
+# +schema 는 macros/generate_schema_name.sql 가 prefix 없이 그대로 스키마명으로 쓴다.
+models:
+  poc06:
+    staging:
+      +schema: staging
+      +materialized: view
+    intermediate:
+      +schema: intermediate
+      +materialized: view
+    marts:
+      core:
+        +schema: marts_core
+        +materialized: table
+      finance:
+        +schema: marts_finance
+        +materialized: table
+      education:
+        +schema: marts_education
+        +materialized: table

@@ -1,0 +1,40 @@
+# staging 모델 문서 + 스모크 수준 테스트(핵심 키 not_null 위주).
+version: 2
+
+models:
+  - name: stg_pay_logs
+    description: "결제 로그 정제 뷰 (원본 이름 유지)"
+    columns:
+      - name: id
+        tests: [unique, not_null]
+      - name: user_id
+        tests: [not_null]
+      - name: product_id
+        description: "= stg_lectures.index 로 조인"
+        tests: [not_null]
+      - name: total_pay_amount
+        tests: [not_null]
+
+  - name: stg_products
+    description: "상품 정제 뷰"
+    columns:
+      - name: id
+        tests: [unique, not_null]
+      - name: product_code
+        tests: [not_null]
+
+  - name: stg_users
+    description: "유저 정제 뷰 (dedup 안 함 — user_id 중복 가능)"
+    columns:
+      - name: mongo_id
+        tests: [unique, not_null]
+      - name: user_id
+        tests: [not_null]
+
+  - name: stg_lectures
+    description: "강의 정제 뷰 (index=강의ID, id=강사userId)"
+    columns:
+      - name: mongo_id
+        tests: [unique, not_null]
+      - name: index
+        tests: [not_null]

@@ -1,0 +1,25 @@
+{
+  "name": "poc06-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "dev": "tsx watch src/app.ts",
+    "start": "node dist/src/app.js"
+  },
+  "dependencies": {
+    "@hono/node-server": "latest",
+    "@modelcontextprotocol/client": "latest",
+    "hono": "latest",
+    "openid-client": "^6.8.4",
+    "dotenv": "latest"
+  },
+  "devDependencies": {
+    "typescript": "latest",
+    "tsx": "latest",
+    "vitest": "latest",
+    "@types/node": "latest"
+  }
+}

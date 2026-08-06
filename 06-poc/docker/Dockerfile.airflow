@@ -1,0 +1,23 @@
+# Airflow scheduler/webserver 이미지 — dbt-postgres는 담지 않는다(스펙 6-3: protobuf
+# 충돌을 이미지 분리로 원천 제거, dbt 실행은 poc06-dbt Pod에서 Cosmos KUBERNETES 모드로).
+FROM apache/airflow:2.10.5-python3.12
+
+USER airflow
+
+# apache-airflow 를 명시적으로 고정하지 않으면 pip 리졸버가 cncf-kubernetes/
+# cosmos 요구사항을 만족시키려 base 이미지의 2.10.5를 3.x로 조용히 끌어올린다
+# (실측 — Airflow 3.x는 Dataset→Asset 개명 등 구조가 달라 로컬에서 검증한
+# 2.10.5 기준 DAG 코드가 깨질 수 있다). 로컬 venv(pyproject.toml)와 동일한
+# 버전 조합을 그대로 고정한다.
+RUN pip install --no-cache-dir \
+    "apache-airflow>=2.10,<2.11" \
+    "apache-airflow-providers-cncf-kubernetes==10.10.0" \
+    "astronomer-cosmos[kubernetes]==1.15.1"
+
+# custom_package/custom_dags + Cosmos가 파싱할 dbt 프로젝트(모델 sql/yml만 있으면 충분 —
+# LoadMode.CUSTOM은 dbt 실행 파일 없이 파일만 읽는다. dag-dbt-transform.py가
+# DBT_PROJECT_DIR env로 이 경로를 찾는다).
+COPY --chown=airflow:root airflow/dags /opt/airflow/dags
+COPY --chown=airflow:root dbt /opt/airflow/dbt
+
+ENV DBT_PROJECT_DIR=/opt/airflow/dbt

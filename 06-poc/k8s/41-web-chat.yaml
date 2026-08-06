@@ -1,0 +1,90 @@
+# 웹 채팅 백엔드 — app=web-chat 라벨이 NetworkPolicy(Task 20)의 "MCP 접근 허용 대상"이다.
+#
+# hostAliases: 브라우저(로그인 리다이렉트)와 이 Pod 안의 서버 코드(discovery/token 교환)가
+# 반드시 같은 issuer(http://localhost:8085)로 Keycloak을 봐야 한다(스펙 2). Keycloak
+# Service를 고정 ClusterIP(10.96.0.85, 20-keycloak.yaml)로 만들어뒀으므로 "localhost"를
+# 그 IP로 매핑한다 — Service가 8085 포트도 열어두고 있어 포트까지 그대로 일치한다.
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web-chat
+  namespace: poc06
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: web-chat
+  template:
+    metadata:
+      labels:
+        app: web-chat
+    spec:
+      hostAliases:
+        - ip: 10.96.0.85
+          hostnames: ["localhost"]
+      containers:
+        - name: web-chat
+          image: poc06-web:latest
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 3001
+          envFrom:
+            - secretRef:
+                name: poc06-secrets
+          env:
+            - name: PORT
+              value: "3001"
+            - name: KEYCLOAK_BASE_URL
+              value: http://localhost:8085
+            - name: KEYCLOAK_REALM
+              value: mart-poc
+            - name: WEB_CHAT_CLIENT_ID
+              value: web-chat
+            - name: REDIRECT_URI
+              value: http://localhost:3001/callback
+            # MCP는 자체 서명 TLS로 노출된다(스펙 5-3, poc06-tls Secret) — Node가 이
+            # CA를 신뢰하도록 NODE_EXTRA_CA_CERTS로 같은 인증서를 CA 목록에 추가한다.
+            - name: MCP_SERVER_URL
+              value: https://mcp.poc06.svc.cluster.local:8091/mcp
+            - name: NODE_EXTRA_CA_CERTS
+              value: /etc/poc06-tls/tls.crt
+            - name: TOKENHUB_BASE_URL
+              value: https://tokenhub.dev-k8s.arkain.io
+            - name: TOKENHUB_MODEL
+              value: claude-sonnet-5
+          volumeMounts:
+            - name: mcp-tls-ca
+              mountPath: /etc/poc06-tls
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          readinessProbe:
+            httpGet:
+              path: /login
+              port: 3001
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 5
+      volumes:
+        - name: mcp-tls-ca
+          secret:
+            secretName: poc06-tls
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web-chat
+  namespace: poc06
+spec:
+  selector:
+    app: web-chat
+  ports:
+    - port: 3001
+      targetPort: 3001

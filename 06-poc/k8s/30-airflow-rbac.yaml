@@ -1,0 +1,41 @@
+# KubernetesPodOperator가 in-cluster 인증으로 poc06 네임스페이스에 task Pod을
+# 만들고 로그를 읽으려면 이 ServiceAccount가 필요하다(스펙 6-3).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: airflow
+  namespace: poc06
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: airflow-pod-manager
+  namespace: poc06
+rules:
+  - apiGroups: [""]
+    # patch 필요: cncf-kubernetes provider 10.x가 Pod watch 중 라벨/annotation을
+    # 패치한다(실측 — 없으면 "cannot patch resource pods" 403으로 태스크가 즉시 실패).
+    resources: ["pods"]
+    verbs: ["create", "get", "list", "watch", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    # events 필요: 같은 provider가 Pod 시작 대기 중 이벤트를 폴링한다(실측 —
+    # 없으면 "events is forbidden" 403).
+    resources: ["events"]
+    verbs: ["list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: airflow-pod-manager
+  namespace: poc06
+subjects:
+  - kind: ServiceAccount
+    name: airflow
+    namespace: poc06
+roleRef:
+  kind: Role
+  name: airflow-pod-manager
+  apiGroup: rbac.authorization.k8s.io

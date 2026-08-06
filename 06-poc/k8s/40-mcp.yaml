@@ -1,0 +1,83 @@
+# MCP 서버 — ClusterIP로만 노출(Ingress 없음, 스펙 5-3). NetworkPolicy(Task 20)가
+# app=web-chat 라벨 Pod에서 오는 트래픽만 허용하도록 이 Deployment의 app=mcp 라벨을 쓴다.
+#
+# KEYCLOAK_ISSUER != KEYCLOAK_JWKS_URL인 이유: 토큰의 iss 클레임은 브라우저·서버 양쪽이
+# 합의한 고정 주소(http://localhost:8085, 스펙 2 — Keycloak Deployment의 KC_HOSTNAME)라
+# jwt.verify의 issuer 문자열 비교는 이 값을 써야 한다. 반면 JWKS(서명 검증용 공개키)는
+# MCP Pod가 실제로 접속 가능해야 하므로 클러스터 내부 서비스 DNS(keycloak:8080)를 쓴다.
+# 이 둘을 분리해뒀기 때문에(auth.ts) web-chat과 달리 hostAliases가 필요 없다.
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp
+  namespace: poc06
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mcp
+  template:
+    metadata:
+      labels:
+        app: mcp
+    spec:
+      containers:
+        - name: mcp
+          image: poc06-mcp:latest
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 8091
+          envFrom:
+            - secretRef:
+                name: poc06-secrets
+          env:
+            - name: KEYCLOAK_ISSUER
+              value: http://localhost:8085/realms/mart-poc
+            - name: KEYCLOAK_JWKS_URL
+              value: http://keycloak:8080/realms/mart-poc/protocol/openid-connect/certs
+            - name: KEYCLOAK_TOKEN_URL
+              value: http://keycloak:8080/realms/mart-poc/protocol/openid-connect/token
+            - name: KEYCLOAK_CLIENT_ID
+              value: mcp-server
+            # 자체 서명 TLS(스펙 5-3) — scripts/gen_tls_cert.sh가 만든 Secret.
+            - name: TLS_CERT_PATH
+              value: /etc/poc06-tls/tls.crt
+            - name: TLS_KEY_PATH
+              value: /etc/poc06-tls/tls.key
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/poc06-tls
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8091
+              scheme: HTTPS
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 5
+      volumes:
+        - name: tls
+          secret:
+            secretName: poc06-tls
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp
+  namespace: poc06
+spec:
+  selector:
+    app: mcp
+  ports:
+    - port: 8091
+      targetPort: 8091

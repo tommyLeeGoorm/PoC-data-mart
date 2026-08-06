@@ -1,0 +1,39 @@
+# extract 파이썬이 이미 만들어둔 staging.raw_* 테이블을 dbt 의존성 그래프의 '시작점'으로 선언.
+# stg_*.sql 안의 {{ source('staging', 'raw_*') }} 가 여기 이름을 가리킨다.
+version: 2
+
+sources:
+  - name: staging
+    schema: staging
+    description: "extract(Python)가 Mongo 에서 뽑아 적재한 원본 테이블"
+    tables:
+      - name: raw_pay_logs
+        description: "goorm_pay.pay_logs + local test"
+        columns:
+          - name: id
+            tests: [unique, not_null]
+          - name: user_id
+            tests: [not_null]
+          - name: product_id
+            tests: [not_null]
+      - name: raw_products
+        description: "goorm_pay.products (v2/레거시 정규화됨)"
+        columns:
+          - name: id
+            tests: [unique, not_null]
+          - name: product_code
+            tests: [not_null]
+      - name: raw_users
+        description: "goorm_ide.users — user_id(id) 는 중복 가능, mongo_id 가 PK"
+        columns:
+          - name: mongo_id
+            tests: [unique, not_null]
+          - name: user_id
+            tests: [not_null]
+      - name: raw_lectures
+        description: "goorm_ide.lectures — index 가 진짜 강의ID(= pay_logs.product_id)"
+        columns:
+          - name: mongo_id
+            tests: [unique, not_null]
+          - name: index
+            tests: [not_null]

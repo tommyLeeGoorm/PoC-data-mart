@@ -1,0 +1,128 @@
+# Airflow scheduler + webserver — LocalExecutor, Postgres 메타DB(Task 3의 airflow DB).
+# scheduler만 airflow SA를 쓴다(KubernetesPodOperator가 poc06에 task Pod을 만들어야
+# 하므로 — Task 30 RBAC). webserver는 UI 서빙만 하므로 기본 SA로 충분(최소권한).
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: airflow-scheduler
+  namespace: poc06
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: airflow-scheduler
+  template:
+    metadata:
+      labels:
+        app: airflow-scheduler
+    spec:
+      serviceAccountName: airflow
+      initContainers:
+        - name: airflow-init
+          image: poc06-airflow:latest
+          imagePullPolicy: Never
+          envFrom:
+            - secretRef:
+                name: poc06-secrets
+          env:
+            - name: AIRFLOW__CORE__EXECUTOR
+              value: LocalExecutor
+            - name: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN
+              value: postgresql+psycopg2://poc:poc@postgres:5432/airflow
+          command:
+            - bash
+            - -c
+            - |
+              airflow db migrate
+              airflow users create \
+                --username admin --password admin \
+                --firstname poc --lastname admin \
+                --role Admin --email admin@poc06.local || true
+      containers:
+        - name: scheduler
+          image: poc06-airflow:latest
+          imagePullPolicy: Never
+          args: ["scheduler"]
+          envFrom:
+            - secretRef:
+                name: poc06-secrets
+          env:
+            - name: AIRFLOW__CORE__EXECUTOR
+              value: LocalExecutor
+            - name: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN
+              value: postgresql+psycopg2://poc:poc@postgres:5432/airflow
+            - name: AIRFLOW__CORE__LOAD_EXAMPLES
+              value: "False"
+          resources:
+            requests:
+              cpu: 200m
+              memory: 1Gi
+            limits:
+              cpu: 1
+              # 1Gi, 1.5Gi 둘 다 부족했다(실측 — DAG 트리거마다 DagFileProcessor가
+              # Cosmos dbt 프로젝트(85개 노드)를 재파싱하는 순간 피크가 크다). 스펙
+              # 6-0 예상치(~680MB)는 정상 상태 기준이지 파싱 피크를 반영하지 않았다.
+              memory: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: airflow-webserver
+  namespace: poc06
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: airflow-webserver
+  template:
+    metadata:
+      labels:
+        app: airflow-webserver
+    spec:
+      containers:
+        - name: webserver
+          image: poc06-airflow:latest
+          imagePullPolicy: Never
+          args: ["webserver"]
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - secretRef:
+                name: poc06-secrets
+          env:
+            - name: AIRFLOW__CORE__EXECUTOR
+              value: LocalExecutor
+            - name: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN
+              value: postgresql+psycopg2://poc:poc@postgres:5432/airflow
+            - name: AIRFLOW__CORE__LOAD_EXAMPLES
+              value: "False"
+          resources:
+            requests:
+              cpu: 200m
+              memory: 512Mi
+            limits:
+              cpu: 1
+              memory: 1Gi
+          readinessProbe:
+            # 이전 장애(exec probe timeoutSeconds 기본값 1s로 좀비 프로세스 누적)를
+            # 반복하지 않도록 넉넉한 timeout/period를 명시한다.
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: airflow-webserver
+  namespace: poc06
+spec:
+  selector:
+    app: airflow-webserver
+  ports:
+    - port: 8080
+      targetPort: 8080
