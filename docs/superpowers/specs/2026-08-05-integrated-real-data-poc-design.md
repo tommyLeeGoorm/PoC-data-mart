@@ -195,56 +195,156 @@ dev에 없어서 검증이 불가능한 케이스를 로컬에 만든다:
 마지막 케이스는 1-4에서 실측한 실제 버그를 로컬에서 의도적으로 재현하는 것으로, dedup 로직이
 진짜 효과가 있는지 증명하는 회귀 테스트가 된다.
 
-### 3-3. dbt: 정직한 이름으로 개명 + dedup
+### 3-3. dbt 프로젝트 구조 (staging → intermediate → marts)
 
-**staging 모델**은 원본 이름 그대로 두고(추적성), **mart 모델**에서 개명한다.
+dbt Labs 권장 3계층 구조를 따르고, marts는 비즈니스 도메인으로 나눈다. 5차 POC는 2계층
+(staging/mart)이었는데, 6차에서 **intermediate 계층을 추가하는 것이 우리 데이터에 특히
+중요하다**(아래 설명).
 
-| staging | mart | 근거 |
+```
+models/
+├── staging/                             원본 1:1 대응, 가벼운 정제만
+│   ├── stg_pay_logs.sql
+│   ├── stg_products.sql
+│   ├── stg_users.sql
+│   └── stg_lectures.sql
+├── intermediate/                        재사용되는 중간 처리
+│   ├── int_users_deduplicated.sql
+│   └── int_purchase_lecture_joined.sql
+└── marts/
+    ├── core/                            도메인 공통 (conformed dimension)
+    │   ├── fact_purchase.sql
+    │   ├── dim_user.sql
+    │   └── dim_lecture.sql
+    ├── finance/                         매출 도메인
+    │   ├── daily_revenue.sql
+    │   └── revenue_by_lecture.sql
+    └── education/                       강의/강사 도메인
+        ├── instructor_revenue.sql
+        └── lecture_sales_summary.sql
+```
+
+**계층별 역할과 물리 형태:**
+
+| 계층 | 역할 | materialization |
 |---|---|---|
-| `raw_lectures.index` | `dim_lecture.lecture_id` | 진짜 강의 식별자 |
-| `raw_lectures.id` | `dim_lecture.owner_user_id` | 실제로는 강사 userId |
-| `raw_lectures.subject` | `dim_lecture.lecture_title` | |
-| `raw_pay_logs.productId` | `fact_purchase.lecture_id` | 조인 상대와 같은 이름으로 |
-| `raw_pay_logs.userId` | `fact_purchase.buyer_user_id` | |
-| `raw_pay_logs.productOwner` | `fact_purchase.seller_user_id` | |
-| `raw_users.id` | `dim_user.user_id` | |
+| `staging` | 원본 1:1, 타입 정리·컬럼 정제 | view |
+| `intermediate` | 조인·dedup 등 재사용 로직 | view (mart가 소비만 함) |
+| `marts/core` | 조회의 기준이 되는 fact/dimension | table |
+| `marts/<도메인>` | 도메인별 사전 집계 | table |
+
+### 3-3-1. intermediate 계층이 이 프로젝트에 특히 중요한 이유
+
+우리 데이터의 두 가지 위험(1-2의 조인 함정, 1-4의 중복)은 **한 곳에서만 정의되어야 안전하다.**
+mart 모델마다 조인을 다시 쓰면, 그중 하나만 틀려도 그 테이블만 조용히 잘못된 값을 낸다.
+
+- **`int_users_deduplicated`** — `users.id` 중복 제거를 여기서만 한다.
+  `ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY last_login_date DESC NULLS LAST)`로
+  최신 1건만 남긴다. `dim_user`와 이후 모든 집계가 이걸 물려받으므로 fan-out에 의한 매출
+  뻥튀기가 **구조적으로** 불가능해진다.
+- **`int_purchase_lecture_joined`** — `pay_logs.productId = lectures.index`라는 까다로운 조인을
+  여기서만 정의한다. 하위 mart는 이미 조인된 결과를 받으므로 조인을 다시 쓸 일이 없다.
+
+### 3-3-2. 정직한 이름으로 개명
+
+staging은 원본 이름을 유지하고(추적성), intermediate/marts에서 개명한다.
+
+| 원본 | 개명 후 | 근거 |
+|---|---|---|
+| `lectures.index` | `lecture_id` | 진짜 강의 식별자 |
+| `lectures.id` | `owner_user_id` | 실제로는 강사 userId |
+| `lectures.subject` | `lecture_title` | |
+| `pay_logs.productId` | `lecture_id` | 조인 상대와 같은 이름으로 |
+| `pay_logs.userId` | `buyer_user_id` | |
+| `pay_logs.productOwner` | `seller_user_id` | |
+| `users.id` | `user_id` | |
 
 개명 후에는 **LLM이 아무 문서도 안 읽고 자연스럽게 쓰는 SQL이 정답**이 된다:
 
 ```sql
-FROM mart.fact_purchase p
-JOIN mart.dim_lecture l ON p.lecture_id = l.lecture_id   -- 같은 이름끼리 = 정답
-JOIN mart.dim_user   u ON p.buyer_user_id = u.user_id
+FROM marts_core.fact_purchase p
+JOIN marts_core.dim_lecture l ON p.lecture_id = l.lecture_id   -- 같은 이름끼리 = 정답
+JOIN marts_core.dim_user    u ON p.buyer_user_id = u.user_id
 ```
 
-**`dim_user` dedup**: `users.id` 중복이 실재하므로, `last_login_date` 최신 1건만 남긴다
-(`ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY last_login_date DESC NULLS LAST)`).
-dbt의 `unique` 테스트를 `dim_user.user_id`에 걸어 **dedup이 깨지면 즉시 실패**하게 한다.
+`dim_user.user_id`에 dbt `unique` 테스트를 걸어 **dedup이 깨지면 즉시 실패**하게 한다.
 
-**mart에 만들지 않는 것**: `dim_product`. 근거는 1-3 참고 — 조인이 0건이라 있으면 오히려 해롭다.
+**만들지 않는 것**: `dim_product`. 근거는 1-3 참고 — 조인이 0건이라 있으면 오히려 해롭다.
+
+### 3-3-3. 스키마 배치
+
+dbt 스키마는 계층/도메인을 반영해 나눈다. 5차 POC에서 쓴
+`macros/generate_schema_name.sql` 오버라이드를 그대로 재사용한다.
+
+| 모델 위치 | Postgres 스키마 |
+|---|---|
+| `staging/` | `staging` |
+| `intermediate/` | `intermediate` |
+| `marts/core/` | `marts_core` |
+| `marts/finance/` | `marts_finance` |
+| `marts/education/` | `marts_education` |
+
+MCP 서버의 role 권한(5절)은 이 스키마 단위로 준다 — 예를 들어 `mart-viewer`에게
+`marts_finance`만 열어주는 식의 통제가 자연스럽게 가능해진다. 5차까지는 스키마가 `mart` 하나뿐이라
+테이블 단위로 권한을 줘야 했는데, 도메인 분리로 **권한 관리 단위가 스키마로 올라간다.**
+
+### 3-3-4. Pod 개수 트레이드오프
+
+KubernetesPodOperator에서는 dbt 모델 하나가 Pod 하나다(6-3). 모델이 13개이므로 기본 설정
+(`TestBehavior.AFTER_EACH`)이면 run 13 + test 13 = **Pod 26개**가 되고, Pod 기동 오버헤드만
+수 분이 된다.
+
+→ **`TestBehavior.AFTER_ALL`을 쓴다.** run은 모델별 Pod을 유지해 어느 모델이 실패했는지 Airflow
+그래프에서 바로 보이게 하고, 테스트는 마지막에 Pod 1개로 모아 실행한다(26 → 14개).
+
+대가: 테스트 실패 시 "어느 모델의 어떤 테스트가 깨졌는지"가 그래프에 안 보이고 로그를 봐야 한다.
+모델 실패 지점 가시성(자주 필요)은 지키고, 테스트 실패 지점 가시성(드물게 필요)을 양보하는 선택이다.
 
 ---
 
-## 4. LLM에게 맥락을 주는 2계층 전략
+## 4. LLM에게 맥락을 주는 3계층 방어
 
-### 계층 1 (구조): 개명 — 문서를 안 읽어도 맞게
+핵심 원칙: **LLM의 협조에 의존하는 방어는 마지막에 둔다.** 문서를 안 읽거나 무시해도 정답이
+나오는 구조가 우선이다.
 
-3-3에서 설명. 이게 1차 방어선이며, LLM의 협조가 필요 없다는 점이 핵심이다.
+| 계층 | 방어 방식 | LLM 협조 필요? | 커버 범위 |
+|---|---|---|---|
+| 1. 개명 (3-3-2) | 조인해도 맞음 | ❌ 불필요 | 조인 키 오류 |
+| 2. 도메인 mart (4-2) | 조인 자체가 불필요 | ❌ 불필요 | 흔한 질문 대부분 |
+| 3. `get_schema_guide` (4-3) | 문서로 맥락 제공 | ⭕ 필요 | 나머지 업무 규칙 |
 
-### 계층 2 (업무 맥락): `get_schema_guide` MCP 도구
+### 4-1. 계층 1 — 개명
+
+3-3-2에서 설명. `pay_logs.productId`를 `lecture_id`로, `lectures.index`를 `lecture_id`로 바꾸면
+LLM이 자연스럽게 쓰는 `ON p.lecture_id = l.lecture_id`가 그대로 정답이 된다.
+
+### 4-2. 계층 2 — 도메인 mart (사전 집계)
+
+`marts/finance/daily_revenue` 같은 집계 테이블이 있으면, "이번 달 매출 얼마야?" 같은 흔한 질문에
+LLM이 **조인을 아예 쓰지 않는다.** 조인을 안 하면 조인을 틀릴 수도 없다.
+
+3계층 dbt 구조를 도입한 것이 스타일 문제가 아니라 **정확성 문제인 이유**가 여기 있다.
+
+단, 이 계층에는 반대 방향의 위험이 있다: **테이블이 많아질수록 LLM이 엉뚱한 테이블을 고를 확률도
+올라간다.** `daily_revenue`를 써야 하는데 `revenue_by_lecture`를 쓰는 식이다. 그래서 계층 3의
+스키마 가이드에 "어떤 질문에 어떤 테이블을 쓰라"는 안내를 반드시 포함한다.
+
+### 4-3. 계층 3 — `get_schema_guide` MCP 도구
 
 구조로 표현할 수 없는 것만 담는다:
 
 - 각 테이블/컬럼의 업무적 의미
+- **테이블 선택 가이드** — "기간별 매출은 `marts_finance.daily_revenue`, 강의별은
+  `revenue_by_lecture`, 원자 단위 조회가 필요할 때만 `marts_core.fact_purchase`" (4-2의 위험 완화)
 - **조인 맵** (개명했어도 명시적으로 한 번 더)
 - `status='COMPLETE'`만 실매출, `CANCEL`은 환불 — 매출 집계 시 필터 필수
 - `products`를 mart에 두지 않은 이유 (LLM이 "상품 테이블 없나요?" 물을 때 답이 됨)
 - `source_env` 컬럼으로 dev/테스트 데이터 구분하는 법
 - userId 형식이 여러 가지라 형식 파싱 금지
 
-**가이드가 낡는 것을 막는 장치**: 가이드에 언급된 모든 `테이블.컬럼`이 실제 `information_schema`에
-존재하는지 검증하는 자동 테스트를 둔다. 컬럼명을 바꾸고 가이드를 안 고치면 테스트가 깨진다.
-문서와 코드가 따로 노는 전형적 문제를 구조적으로 막는다.
+**가이드가 낡는 것을 막는 장치**: 가이드에 언급된 모든 `스키마.테이블.컬럼`이 실제
+`information_schema`에 존재하는지 검증하는 자동 테스트를 둔다. 컬럼명을 바꾸고 가이드를 안
+고치면 테스트가 깨진다. 문서와 코드가 따로 노는 전형적 문제를 구조적으로 막는다.
 
 ---
 
@@ -425,17 +525,22 @@ StatefulSet 안에 `keycloak` 데이터베이스를 따로 만들어** 사용한
 
 1~5차와 동일하게 smoke-level. 단, 이번 POC의 핵심 주장을 실제로 검증하는 테스트는 반드시 포함:
 
-- **조인 정확성**: `fact_purchase` → `dim_lecture` 조인이 실제로 19건 매칭되는지 (0건이면 실패)
+- **조인 정확성**: `marts_core.fact_purchase` → `dim_lecture` 조인이 실제로 19건 매칭되는지
+  (0건이면 실패 — 1-2의 함정에 빠졌다는 뜻)
 - **dedup**: `dim_user.user_id` 유일성 (dbt `unique` 테스트)
-- **화이트리스트**: `raw_users`/`dim_user`에 `google_token`, `githubAccessToken`, `pw` 컬럼이
+- **dedup 회귀**: 중복 user의 결제(3-2 테스트 데이터)가 매출을 2배로 만들지 않는지 —
+  `int_users_deduplicated`를 우회하면 깨지도록 작성
+- **도메인 mart 정합성**: `marts_finance.daily_revenue`의 합계가 `marts_core.fact_purchase`를
+  직접 집계한 값과 일치하는지 (사전 집계가 원자 데이터와 어긋나면 LLM에게 서로 다른 답을 주게 됨)
+- **화이트리스트**: staging/marts 어디에도 `google_token`, `githubAccessToken`, `pw` 컬럼이
   **존재하지 않는지** 검증
-- **스키마 가이드 최신성**: 가이드가 언급한 모든 테이블/컬럼이 실제 DB에 존재하는지
+- **스키마 가이드 최신성**: 가이드가 언급한 모든 `스키마.테이블.컬럼`이 실제 DB에 존재하는지
 - **`aud` 검증**: 다른 클라이언트용 토큰으로 MCP 호출 시 거부되는지
-- **role 권한**: `mart-viewer`가 `fact_purchase` 조회 시 거부되는지 (3차 POC에서 검증한 것 재확인)
+- **role 권한**: `mart-viewer`가 허용되지 않은 스키마(예: `marts_core`) 조회 시 거부되는지
 - **k8s 통신**: 웹채팅 Pod → MCP Pod 호출이 되는지
-- **NetworkPolicy 실효성**: 허용 라벨이 아닌 Pod에서 MCP 접근 시 **실제로 차단되는지**.
+- **NetworkPolicy 실효성**: 허용 라벨이 아닌 Pod에서 MCP/Postgres 접근 시 **실제로 차단되는지**.
   단순히 매니페스트가 `apply` 되는 것만 확인하면 안 된다 — 기본 CNI에서는 apply가 성공해도
-  차단이 안 되기 때문이다(6-1). 반드시 "허용 Pod은 통하고 미허용 Pod은 막힌다"는 A/B로 검증한다.
+  차단이 안 되기 때문이다(6-2). 반드시 "허용 Pod은 통하고 미허용 Pod은 막힌다"는 A/B로 검증한다.
 - **KubernetesPodOperator**: extract/dbt task가 각각 별도 Pod으로 뜨고 로그가 Airflow에
   수집되는지
 
@@ -451,7 +556,7 @@ StatefulSet 안에 `keycloak` 데이터베이스를 따로 만들어** 사용한
 | 02-airflow-poc | DAG 구조, extract 패턴 | BashOperator → KubernetesPodOperator, Airflow가 k8s로 |
 | 03-mcp-poc | MCP 서버(TS), Keycloak realm, role별 Postgres 권한, 감사 로그 | `aud` 검증 추가, 토큰 5분, `get_schema_guide` 도구 추가 |
 | 04-web-chat-poc | 웹 채팅 백엔드, TokenHub 클라이언트, MCP 브릿지, PKCE 로그인 | k8s 배포, MCP 호출이 TLS+NetworkPolicy 경유 |
-| 05-dbt-poc | dbt 프로젝트 구조, Cosmos 통합, incremental lookback | mock → 실데이터, 개명/dedup 추가, Cosmos가 KUBERNETES 모드 |
+| 05-dbt-poc | dbt 프로젝트 뼈대, Cosmos 통합, incremental lookback, `generate_schema_name` 오버라이드 | mock → 실데이터, 2계층(staging/mart) → 3계층+도메인, 개명/dedup 추가, Cosmos가 KUBERNETES 모드 + `TestBehavior.AFTER_ALL` |
 
 ---
 
@@ -471,3 +576,8 @@ StatefulSet 안에 `keycloak` 데이터베이스를 따로 만들어** 사용한
   webserver를 빼면 ~630 MB를 아낄 수 있으나 DAG 그래프를 눈으로 못 봐서 유지한다
 - Keycloak을 프로덕션 모드로 띄우되 TLS는 클러스터 내부 통신에만 적용 — 실제 운영이라면
   Keycloak 자체도 인증서와 정식 hostname 설정이 필요하다
+- **도메인 mart가 데이터에 비해 과할 수 있다** — pay_logs 20건에 도메인 2개·집계 테이블 4개는
+  구조 학습 목적이 크다. 실제로는 도메인이 늘어나고 데이터가 쌓인 뒤에야 이 구조의 값어치가
+  드러난다(5차 POC에서 dbt 의존성 관리의 진가가 모델 4개로는 안 보였던 것과 같은 성격)
+- **테스트 실패 지점 가시성 양보**(3-3-4) — `TestBehavior.AFTER_ALL`이라 어느 모델의 테스트가
+  깨졌는지는 Airflow 그래프가 아니라 로그를 봐야 안다
