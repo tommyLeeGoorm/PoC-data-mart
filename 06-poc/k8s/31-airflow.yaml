@@ -1,6 +1,15 @@
 # Airflow scheduler + webserver — LocalExecutor, Postgres 메타DB(Task 3의 airflow DB).
 # scheduler만 airflow SA를 쓴다(KubernetesPodOperator가 poc06에 task Pod을 만들어야
 # 하므로 — Task 30 RBAC). webserver는 UI 서빙만 하므로 기본 SA로 충분(최소권한).
+#
+# LocalExecutor 선택 이유/한계: Executor(태스크를 누가 추적하는가)와 Operator
+# (KubernetesPodOperator, 태스크가 무엇을 하는가)는 다른 계층이다 — Operator는 이미
+# k8s Pod로 실행되지만, 그 Pod를 "지켜보는" 프로세스는 LocalExecutor 하에서 scheduler의
+# 자식 프로세스로 돈다. scheduler가 죽으면(OOM 등) 그 감시 프로세스도 같이 죽어 실행
+# 중이던 태스크가 영구 "running" 좀비로 남는다(실측 — Task 21 dbt-transform 트리거
+# 도중 반복 관측). 이 POC 규모(리소스를 넉넉히 잡아 재발 억제)에서는 LocalExecutor로
+# 충분하지만, 태스크가 많아지거나 안정성이 중요해지면 KubernetesExecutor로 바꿔 감시
+# 프로세스 자체를 별도 Pod로 분리하는 게 근본 해결책이다(scheduler 장애로부터 격리).
 
 apiVersion: apps/v1
 kind: Deployment
