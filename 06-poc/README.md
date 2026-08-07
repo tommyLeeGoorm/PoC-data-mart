@@ -68,6 +68,58 @@ VM이라 호스트의 VPN 라우팅이 그 안까지 전파되지 않는다** �
 사내망 안)에 배포하면 이 경계가 사라져 정상 동작할 것으로 예상되나, 로컬 minikube
 POC 범위에서는 검증할 수 없다.
 
+## dbt 계층이 staging → intermediate → marts 로 나뉜 이유
+
+**용어부터**: `staging` **스키마**에는 두 종류가 같이 있다 — extract가 만든 `raw_*`
+테이블(원본 그대로, table)과 dbt가 그 위에 얹는 `stg_*` 뷰(view). 이름이 같은
+"staging"이라 헷갈리기 쉽지만, 소유자가 다르다(`raw_*`=extract, `stg_*`=dbt). 그
+뒤로 `intermediate` 스키마(view), `marts_core`/`marts_finance`/`marts_education`
+스키마(table, 도메인별로 분리)가 이어진다.
+
+**"뷰 하나 더 만들지 말고 raw에서 바로 intermediate로 조인하면 안 되나?"** — 된다,
+근데 중복이 생긴다. 실제 코드에서 증명되는 사례: `staging.stg_lectures`가 **두 곳에서
+재사용**된다 —
+
+```
+staging.stg_lectures ──┬──▶ marts_core.dim_lecture                (직접)
+                        └──▶ intermediate.int_purchase_lecture_joined ──▶ marts_core.fact_purchase (조인 재료로)
+```
+
+staging을 건너뛰면 "lectures를 어떻게 정제/개명할지"를 `dim_lecture`와
+`int_purchase_lecture_joined` **두 군데에 따로** 써야 한다. staging은 "원본
+하나를 정제하는 로직"을 한 곳에서 정의하는 계층이고, intermediate는 그 다음
+단계로 "여러 원본을 합치는 로직"(조인·dedup)을 한 곳에서 정의하는 계층이다 —
+둘 다 "같은 로직을 여러 모델에 중복 정의하지 않는다"는 동일한 목적이고, 적용
+대상(원본 하나 vs 여러 원본 조합)만 다르다.
+
+**intermediate가 실제로 막는 버그**: `int_users_deduplicated`(users.id 중복 →
+last_login_date 최신만 남김, 스펙 1-4 실측 매출 2배 버그)와
+`int_purchase_lecture_joined`(`pay_logs.productId = lectures.index`라는 헷갈리는
+조인, 스펙 1-2)를 각각 자기 파일 + 자기 dbt test(`unique`/`not_null`,
+`assert_join_matches`)로 격리해뒀다. 이 로직을 마트 모델 안에 인라인으로 썼다면
+버그가 나도 "어느 마트가 실패했다"까지만 보이고 원인이 조인인지 dedup인지는
+로그를 더 파야 알 수 있다.
+
+**지금 규모에서는 값어치가 아직 다 안 보인다는 점도 정직하게**: intermediate를
+직접 소비하는 마트는 사실 `fact_purchase`/`dim_user` 둘뿐이고, 나머지 4개 마트
+(`daily_revenue` 등)는 intermediate가 아니라 이미 만들어진 `fact_purchase`를 다시
+집계한다. 모델 13개 규모에서는 "여러 마트가 intermediate를 나눠 쓴다"는 재사용
+효과가 크지 않다 — 도메인/모델 수가 늘어야 이 구조의 값어치가 확실히 드러난다
+(README 스코프 한계의 "도메인 mart가 데이터 규모에 비해 과할 수 있다"와 같은 맥락).
+
+**Pod 수 트레이드오프**(스펙 3-3-4): Cosmos `KubernetesPodOperator` 모드에서는
+dbt 모델 하나 = Pod 하나다. 기본 설정(`TestBehavior.AFTER_EACH`)이면 모델당
+run+test Pod이 따로 떠서 **모델 수의 2배**가 된다. 우리는 `TestBehavior.AFTER_ALL`로
+테스트를 하나로 묶어 **"모델 수 + 1"**로 줄였다(13개 모델 → 26 대신 14 Pod).
+대가는 "어느 모델의 테스트가 깨졌는지 Airflow 그래프가 아니라 로그를 봐야 안다"는
+가시성 손해(스코프 한계 참고), 그리고 이 POC에서 실제로 겪은 Cosmos `LoadMode.CUSTOM`
++ `AFTER_ALL` 조합의 배선 버그(ARCHITECTURE.md 4절)다.
+
+| 모델 수 | `AFTER_EACH`(기본) | `AFTER_ALL`(우리 설정) |
+|---|---|---|
+| 13 | 26 Pod | 14 Pod |
+| 100 | 200 Pod | 101 Pod |
+
 ## 트레이드오프 / 알려진 스코프 한계 (스펙 10)
 
 - 토큰 즉시 폐기 불가 — 5분 수명으로 노출 창을 줄이는 완화책만 적용(진짜 즉시 폐기는 매
